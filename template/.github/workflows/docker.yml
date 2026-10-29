@@ -1,0 +1,77 @@
+name: Docker
+
+# The container's own workflow: a build that fails is one check to read, and the
+# lint and test jobs stay untouched. This file ships to every project — the
+# container is not optional — and carries no Jinja, because GitHub expressions
+# and Jinja share the same `{{ }}` delimiters.
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    name: Docker build & smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # The Dockerfile installs with `uv sync --frozen`, which needs a lock.
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      # Building the image is the ONLY way to validate the Dockerfile
+      # automatically — it is also the container tier of the method described
+      # in the README.
+      - name: Build the production image
+        run: |
+          docker build \
+            --build-arg DOCKER_BASE_IMAGE=python:3.12-slim \
+            --tag api:ci \
+            .
+
+      # Start the container and query the API: this checks that the image does
+      # not merely build, but that the API answers, and that it starts with no
+      # model in it — the two promises the README makes about it.
+      - name: Start the container and check the API answers
+        run: |
+          docker run -d --name api-ci -e PORT=8000 -p 8000:8000 api:ci
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/ > /dev/null 2>&1; then
+              echo "✅ The API answered after ${attempt} attempt(s)."
+              curl -fsS http://localhost:8000/
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "❌ The API never answered. Container logs:"
+          docker logs api-ci
+          exit 1
+
+      # The README promises it: with no model in the image, `/predict` answers
+      # 503 with the cause, instead of the API failing at startup. Nothing
+      # checked it, so a regression would have gone unnoticed.
+      - name: Check /predict answers 503 with no model
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "http://localhost:8000/predict?numeric_feature_1=5&numeric_feature_2=2&numeric_feature_3=14&categorical_feature_1=a")
+          if [ "$code" != "503" ]; then
+            echo "❌ /predict answered $code, expected 503 with no model"
+            exit 1
+          fi
+          echo "✅ /predict answers 503 with no model, as the README says"
+
+      - name: Container logs
+        if: always()
+        run: docker logs api-ci 2>/dev/null || true

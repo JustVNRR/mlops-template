@@ -1,0 +1,47 @@
+# ==============================================================================
+# 🔐 ENVIRONMENTS AND SECRETS
+# ==============================================================================
+.env
+.env.*
+.envrc
+.venv/
+env/
+venv/
+.direnv/
+
+# ==============================================================================
+# 🐍 LOCAL PYTHON LEFTOVERS
+# ==============================================================================
+**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# ⚠️ DO NOT exclude these: pyproject.toml, uv.lock, .python-version and
+# README.md. uv needs them to resolve dependencies and build the package.
+
+# ==============================================================================
+# 🧪 DEVELOPMENT (useless in production)
+# ==============================================================================
+tests/
+notebooks/
+data/
+models/
+{% if with_mlflow %}mlruns/
+mlflow.db
+mlflow.db-*
+{% endif %}{% if with_prefect %}.prefect/
+{% endif %}
+# ==============================================================================
+# 🗂️ GIT, TOOLING AND DOCUMENTATION
+# ==============================================================================
+.git/
+.gitignore
+.github/
+docker-compose.yml
+Makefile
+make/

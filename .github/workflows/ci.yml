@@ -1,0 +1,425 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# This repository is a Copier TEMPLATE, not a project: `src/{{ package_name }}/`
+# is not valid Python and there is nothing to run. Most jobs below therefore
+# generate a real project first, then validate THAT — running lint or the tests
+# on the sources here would validate nothing.
+#
+# The `template` job is the exception: it runs the test suite at the root, which
+# generates projects itself.
+env:
+  PROJECT_NAME: CI Project
+  PACKAGE_NAME: ci_project
+  AUTHOR_NAME: CI
+  AUTHOR_EMAIL: ci@example.com
+  LICENSE: MIT
+
+jobs:
+  # The tests at the root generate projects with pytest-copie and assert on
+  # what comes out: every combination of building blocks, and the answers that
+  # break files. Copier runs in-process there, so this is the fast job.
+  template:
+    name: Template tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # The root pyproject.toml declares nothing to install but the test
+      # dependencies; `tool.uv.package = false` keeps uv from trying to build
+      # the repository itself.
+      - name: Install the test dependencies
+        run: uv sync --frozen
+
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Run the template tests
+        run: uv run pytest
+
+  lint:
+    name: Lint (generated project)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate a project from the template
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            . "$RUNNER_TEMP/generated"
+
+      # The answers file is produced by a template file named
+      # `{{ _copier_conf.answers_file }}.jinja`: if it is missing, that file was
+      # renamed or its suffix dropped.
+      - name: Check the generation produced a complete project
+        working-directory: ${{ runner.temp }}/generated
+        run: |
+          test -f .copier-answers.yml || { echo "❌ .copier-answers.yml is missing"; exit 1; }
+          test -f src/ci_project/params.py || { echo "❌ the package was not renamed"; exit 1; }
+          # A file whose `.jinja` suffix was dropped is copied byte for byte and
+          # keeps its `{{ ... }}` or `{% ... %}`. The shapes a verbatim file is
+          # allowed to carry are not Jinja and must not match: a GitHub
+          # expression, and a Go template such as `{{.Ports}}`.
+          #
+          # The pattern is the one `tests/test_project.py` uses, lookbehind
+          # included. A literal dollar-brace cannot appear in this file: GitHub
+          # parses a run step for its own expressions, and would try to read it.
+          if grep -rnP '(?<!\$)\{\{\s*[A-Za-z_]|\{%' . \
+            --exclude-dir=.git --exclude-dir=.venv ; then
+            echo "❌ a template placeholder survived: name the file *.jinja"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/generated
+        run: uv sync
+
+      - name: Lint
+        working-directory: ${{ runner.temp }}/generated
+        run: uv run ruff check .
+
+      - name: Check formatting
+        working-directory: ${{ runner.temp }}/generated
+        run: uv run ruff format --check .
+
+  tests:
+    name: Tests (generated project)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate a project from the template
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            . "$RUNNER_TEMP/generated"
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/generated
+        run: uv sync
+
+      - name: Create .env from the template
+        working-directory: ${{ runner.temp }}/generated
+        run: cp .env.sample .env
+
+      - name: Run tests
+        working-directory: ${{ runner.temp }}/generated
+        run: uv run pytest
+
+      # The project is generated with the demonstration dataset and a `.env`
+      # copied from the sample, so it has no tracking URI. It must therefore not
+      # start MLflow: autologging output for a project that tracks nothing is
+      # noise, and it is the first thing a new user sees.
+      - name: Run the pipeline end to end
+        working-directory: ${{ runner.temp }}/generated
+        run: |
+          output=$(make run_pipeline 2>&1)
+          echo "$output"
+          if echo "$output" | grep -qi mlflow ; then
+            echo "❌ MLflow ran in a project that has no tracking URI"
+            exit 1
+          fi
+
+  docker:
+    name: Docker build & smoke test (generated project)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate a project from the template
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            . "$RUNNER_TEMP/generated"
+
+      # The Dockerfile installs with `uv sync --frozen`, which needs a lock: it
+      # is not shipped, it is generated. This is exactly what a new user does.
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/generated
+        run: uv sync
+
+      - name: Build the production image
+        working-directory: ${{ runner.temp }}/generated
+        run: |
+          docker build \
+            --build-arg DOCKER_BASE_IMAGE=python:3.12-slim \
+            --tag api:ci \
+            .
+
+      - name: Start the container and check the API answers
+        run: |
+          docker run -d --name api-ci -e PORT=8000 -p 8000:8000 api:ci
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/ > /dev/null 2>&1; then
+              echo "✅ The API answered after ${attempt} attempt(s)."
+              curl -fsS http://localhost:8000/
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "❌ The API never answered. Container logs:"
+          docker logs api-ci
+          exit 1
+
+      # The generated README promises it: with no model in the image, `/predict`
+      # answers 503 with the cause, instead of the API failing at startup.
+      # Nothing checked it, so a regression would have gone unnoticed.
+      - name: Check /predict answers 503 with no model
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            "http://localhost:8000/predict?numeric_feature_1=5&numeric_feature_2=2&numeric_feature_3=14&categorical_feature_1=a")
+          if [ "$code" != "503" ]; then
+            echo "❌ /predict answered $code, expected 503 with no model"
+            exit 1
+          fi
+          echo "✅ /predict answers 503 with no model, as the README says"
+
+      - name: Container logs
+        if: always()
+        run: docker logs api-ci 2>/dev/null || true
+
+  reduced:
+    name: Reduced projects
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # Whatever the `modules` question removes, the remaining project must
+      # still install, lint, test and run. This job is what keeps the guards
+      # honest as building blocks are added.
+      #
+      # It is also the container-without-GCP combination, which is the one that
+      # catches a GCP condition written in the wrong file.
+      - name: Generate a project without any optional module
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=Minimal Project" \
+            -d "package_name=minimal_project" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "modules=[]" \
+            . "$RUNNER_TEMP/minimal"
+
+      - name: Check the optional files went and the container stayed
+        working-directory: ${{ runner.temp }}/minimal
+        run: |
+          for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
+                   make/artifact_registry.mk \
+                   scripts/setup_vm.sh \
+                   tests/infrastructure/test_gcp_setup.py \
+                   tests/api/test_cloud_endpoints.py \
+                   src/minimal_project/interface/workflow.py ; do
+            if [ -e "$f" ]; then echo "❌ $f should have been excluded"; exit 1; fi
+          done
+
+          # The container is not an optional block: unticking everything must
+          # not take it away.
+          for f in Dockerfile .dockerignore docker-compose.yml make/docker.mk \
+                   tests/api/test_docker_endpoints.py \
+                   .github/workflows/docker.yml ; do
+            if [ ! -e "$f" ]; then echo "❌ $f belongs to every project"; exit 1; fi
+          done
+
+          # A surviving import only shows up at runtime, on someone else's
+          # machine: check for it here.
+          if grep -rn "google\.cloud\|import mlflow\|prefect" src/ tests/ ; then
+            echo "❌ a source file still imports an optional package"
+            exit 1
+          fi
+
+          for f in README.md .env.sample .gitignore .dockerignore .github ; do
+            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect" "$f" ; then
+              echo "❌ $f still mentions an optional building block"
+              exit 1
+            fi
+          done
+          echo "✅ no optional building block survived, and the container did"
+
+      # The Artifact Registry targets build and push an image, but they need a
+      # GCP project, so they live in a file of their own. This project has the
+      # container and not the cloud: it is where a wrong condition shows up.
+      - name: Check the GCP targets stayed out
+        working-directory: ${{ runner.temp }}/minimal
+        run: |
+          targets=$(make help | sed 's/\x1b\[[0-9;]*m//g')
+          echo "$targets" | grep -q docker_build_local || { echo "❌ the local build target is missing"; exit 1; }
+          echo "$targets" | grep -q test_api_docker   || { echo "❌ the container test target is missing"; exit 1; }
+          if echo "$targets" | grep -qE "artifact_registry|cloudrun" ; then
+            echo "❌ a GCP-only target survived in a project without GCP"
+            exit 1
+          fi
+          echo "✅ the container is there and the GCP targets are not"
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/minimal
+        run: uv sync
+
+      - name: Create .env from the template
+        working-directory: ${{ runner.temp }}/minimal
+        run: cp .env.sample .env
+
+      - name: Lint, test and run the pipeline
+        working-directory: ${{ runner.temp }}/minimal
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run pytest
+          make run_pipeline
+
+  # The answers are free text, and they land in files that have a syntax of
+  # their own: a `"` in a project name used to produce an unreadable
+  # pyproject.toml, silently. Generating from hostile answers and re-reading
+  # what came out is the only check that sees it — `uv sync` on the other jobs
+  # uses a friendly name and would never notice.
+  #
+  # The other half is refusing an answer that cannot work at all, which is what
+  # the last step here checks.
+  hostile:
+    name: Hostile answers
+    runs-on: ubuntu-latest
+    env:
+      # A double quote, a backslash and a triple quote, which break the TOML
+      # string, the TOML escape, and the docstring respectively.
+      HOSTILE_PROJECT_NAME: 'Mr. "Quoted" \ """ Project'
+      HOSTILE_AUTHOR_NAME: 'O''Keefe "The Great" & <Sons>'
+      # An address the validator accepts: the build backend parses this field
+      # too, so a quote here would never reach the file. The two names are what
+      # carry the escaping.
+      HOSTILE_AUTHOR_EMAIL: "o'keefe+ml@example.com"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate a project from hostile answers
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$HOSTILE_PROJECT_NAME" \
+            -d "package_name=hostile_project" \
+            -d "author_name=$HOSTILE_AUTHOR_NAME" \
+            -d "author_email=$HOSTILE_AUTHOR_EMAIL" \
+            -d "license=MIT" \
+            . "$RUNNER_TEMP/hostile"
+
+      # An answer that parses is not enough: `O'Keefe` parses, and is not
+      # what was typed. Every value is read back and compared to the answer.
+      - name: Check every answer survived verbatim
+        working-directory: ${{ runner.temp }}/hostile
+        run: |
+          python3 - <<'PY'
+          import ast
+          import os
+          import pathlib
+          import tomllib
+
+          name = os.environ["HOSTILE_PROJECT_NAME"]
+          author = os.environ["HOSTILE_AUTHOR_NAME"]
+          email = os.environ["HOSTILE_AUTHOR_EMAIL"]
+
+          with open("pyproject.toml", "rb") as fh:
+              project = tomllib.load(fh)["project"]
+          authors = project.get("authors") or [{}]
+
+          docstring = ast.get_docstring(
+              ast.parse(pathlib.Path("src/hostile_project/__init__.py").read_text())
+          )
+
+          found = {
+              "pyproject.toml description": project.get("description"),
+              "pyproject.toml author name": authors[0].get("name"),
+              "pyproject.toml author email": authors[0].get("email"),
+              "__init__.py docstring": docstring,
+          }
+          expected = {
+              "pyproject.toml description": name,
+              "pyproject.toml author name": author,
+              "pyproject.toml author email": email,
+              "__init__.py docstring": f"{name}.\n\nThe import name is declared in pyproject.toml.",
+          }
+
+          wrong = {label: (found[label], want) for label, want in expected.items() if found[label] != want}
+          for label, (got, want) in wrong.items():
+              print(f"❌ {label}:\n   written  {got!r}\n   answered {want!r}")
+          if wrong:
+              raise SystemExit(1)
+          print("✅ every answer was written verbatim")
+          PY
+
+      # Escaping a value the project cannot use would only hide the problem:
+      # hatchling parses the email, so a malformed one has to be refused at the
+      # prompt — including by `--defaults`, which does run validators.
+      - name: Check a malformed email is refused
+        run: |
+          if output=$(uvx copier copy --defaults \
+               -d "project_name=Refused Project" \
+               -d "package_name=refused_project" \
+               -d "author_name=$AUTHOR_NAME" \
+               -d "author_email=jane doe@example.com" \
+               -d "license=$LICENSE" \
+               . "$RUNNER_TEMP/refused" 2>&1) ; then
+            echo "❌ a malformed email was accepted"
+            exit 1
+          fi
+          # Refusing the project is not enough — it has to be refused for THIS
+          # answer. An empty one would fail the same command for another reason
+          # and read as a pass.
+          if ! echo "$output" | grep -q "author_email" ; then
+            echo "❌ the project was refused, but not because of the email:"
+            echo "$output"
+            exit 1
+          fi
+          echo "✅ a malformed email was refused"

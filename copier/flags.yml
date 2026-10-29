@@ -1,0 +1,27 @@
+# ==============================================================================
+# 🔧 COMPUTED FLAGS — one boolean per building block
+# ==============================================================================
+# Never asked — `when: false` — and always derived from the answers above. The
+# templates then test a boolean, `{% if with_gcp %}`, instead of searching the
+# list, which is shorter and, more importantly, lets one block depend on
+# another: `modules` alone cannot express "GCP brings Docker".
+#
+# Order matters, and it is the order of this file: a flag may only read the ones
+# declared before it. None of the three does today — the Docker block is not
+# optional, so it has no flag — but that rule is what makes a derived flag
+# possible at all.
+
+with_gcp:
+  type: bool
+  when: false
+  default: "{{ 'gcp' in modules }}"
+
+with_mlflow:
+  type: bool
+  when: false
+  default: "{{ 'mlflow' in modules }}"
+
+with_prefect:
+  type: bool
+  when: false
+  default: "{{ 'prefect' in modules }}"

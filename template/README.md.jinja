@@ -1,0 +1,322 @@
+# 🚀 {{ project_name }}
+
+A Machine Learning project: training{% if with_mlflow %}, experiment tracking{% endif %} and a serving
+API{% if with_gcp %}, with Google Cloud deployment paths{% endif %} — driven by a Makefile,
+checked by a CI, and **runnable straight away, with no cloud account**.
+
+Generated from the
+[mlops-template](https://github.com/JustVNRR/mlops-template) Copier template.
+
+---
+
+## 📋 Prerequisites
+
+| Tool | Why | Install |
+|---|---|---|
+| **GNU make** | Every project command goes through it | `sudo apt install make` (preinstalled on macOS) |
+| **uv** | Python environments and dependencies | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| **Docker** | Step 2 of the API tests, and the image build | [Docker Desktop](https://www.docker.com/products/docker-desktop/) |
+| **git** | Obviously | — |
+{% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `vm.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
+{% endif %}
+
+> **On Windows: use WSL2.** This project is *nix-first (make, bash, sed, Ubuntu
+> CI). In a native Git Bash terminal, `make` and `uv` are not installed by
+> default and the initialisation scripts do not work. Run `wsl --install`, then
+> work from `/mnt/c/...` or — better — clone into the Linux filesystem.
+
+Python itself is **not** to be installed by hand: `uv` reads `.python-version`
+and downloads the required interpreter.
+
+---
+
+## 🚀 Quick start
+
+```bash
+cp .env.sample .env            # defaults are fine to start with
+uv sync                        # creates .venv/ AND uv.lock
+
+make run_pipeline              # preprocess -> train -> evaluate -> predict
+make run_local_api             # the API starts on http://127.0.0.1:8000
+```
+
+Commit the `uv.lock` that `uv sync` just generated: the CI installs with
+`uv sync --frozen`, which fails without it, and so
+does the `Dockerfile`.
+
+`make run_pipeline` works with **no cloud account at all**: the project ships with a
+synthetic dataset, trains a reference scikit-learn model and produces
+predictions. Replace the pieces one at a time with your own afterwards (see
+[Adapting this project](#-adapting-this-project)).
+
+---
+
+## 🗂️ Project structure
+
+```
+.
+├── src/                       # src layout: only importable code lives here
+│   └── {{ package_name }}/        #   the Python package
+│       ├── params.py          #     configuration: schema, thresholds, env vars
+│       ├── logging_config.py  #     loguru: one stream, libraries included
+│       ├── api/
+│       │   ├── fast.py        #     FastAPI application (lifespan, routes)
+│       │   └── schemas.py     #     Pydantic input/output contract
+│       ├── interface/
+│       │   {% if with_prefect %}├{% else %}└{% endif %}── main.py        #     pipeline: preprocess / train / evaluate / pred
+{% if with_prefect %}│       │   └── workflow.py    #     Prefect orchestration
+{% endif %}│       └── ml_logic/
+│           ├── demo_data.py   #     the synthetic dataset (the ONLY domain file)
+│           ├── data.py        #     loading, cleaning, persistence
+│           ├── preprocessor.py#    scikit-learn transformations
+│           ├── model.py       #     build / train / evaluate
+│           ├── registry.py    #     model lifecycle (local{% if with_mlflow %}, MLflow{% endif %})
+│           └── encoders.py    #     a place for your custom encoders
+├── make/                      # Makefile targets, grouped by domain
+├── tests/
+│   ├── api/                   #   the validation tiers (local{% if with_gcp %}, cloud{% endif %}, docker)
+│   ├── ml_logic/              #   unit tests of the pipeline
+│   └── infrastructure/        #   environment checks
+├── notebooks/                 # exploration + API usage
+├── models/                    # local registry (git-ignored)
+{% if with_gcp %}├── scripts/                   # VM provisioning
+{% endif %}
+├── Dockerfile                 # the API image
+├── docker-compose.yml         # local container, hot-reloaded
+├── .github/workflows/       # CI: lint, tests, Docker build
+├── pyproject.toml             # dependencies, ruff, pytest
+└── uv.lock                    # locked versions (generated, committed)
+```
+
+`make help` lists every available target, with a one-line description.
+
+---
+
+## ⚙️ Configuration
+
+Everything goes through `.env` (git-ignored — see `.env.sample` for the full,
+commented contract). The variables that matter at startup:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% endif %} |
+| `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
+{% if with_prefect %}| `MAE_THRESHOLD` | `3.0` | Quality bar below which a model gets promoted |
+{% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
+{% if with_gcp %}| `GCP_*`, `BUCKET_NAME` | — | Only needed for the cloud |
+{% endif %}
+
+**The defaults are enough to run everything locally.** No variable is mandatory
+as long as you stay on `MODEL_TARGET=local` and `DATA_SOURCE=demo`.
+
+---
+
+## 🧪 The pipeline
+
+Four steps, runnable independently — each one persists its result, so
+`make run_train` works even if `make run_preprocess` ran in another terminal:
+
+```bash
+make run_preprocess    # load, clean and save -> data/processed/
+make run_train         # fit, save the model and its metrics
+make run_evaluate      # evaluate the latest model
+make run_pred          # predict on a sample
+
+make run_pipeline      # all four in a row
+```
+
+Models and metrics land in `models/` (JSON for metrics, pickle for models). The
+**most recent model** is always the one being served, chosen by modification
+time.
+
+### The demonstration dataset
+
+`DATA_SOURCE=demo` (the default) builds a synthetic dataset in memory, so the
+whole pipeline runs with no account and no data file to version. Its target is a
+**documented linear combination** of the features plus gaussian noise: the
+coefficients are known, which is what lets the tests assert that the model
+recovers them, rather than merely returning a number.
+
+`ml_logic/demo_data.py` is the only file that knows about it.
+
+{% if with_prefect %}### Orchestration (Prefect)
+
+`make run_workflow` runs the full cycle: data preparation, evaluation of the
+model in production, retraining, promotion if the new model does better, and a
+notification. Set `EVALUATION_START_DATE` in `.env` to define the evaluation
+period.
+
+---
+{% endif %}
+
+## 🌐 The API
+
+```bash
+make run_local_api
+```
+
+| Route | Description |
+|---|---|
+| `GET /` | Service health |
+| `GET /model` | State of the loaded model, and the cause of failure if any |
+| `PUT /model` | Hot-swaps the model, with no service restart |
+| `GET /predict` | Prediction for one row (query parameters) |
+| `POST /predict_batch` | Prediction for a list of rows |
+
+Interactive documentation: <http://127.0.0.1:8000/docs>.
+
+**The API starts even with no model**: `/predict` then answers `503` with the
+exact cause, instead of failing the container at startup. That is what makes it
+deployable and testable independently of training.
+
+### The validation tiers
+
+Each tier catches what the previous one cannot see:
+
+```bash
+# In memory: logic and API contract
+make test_api_local
+
+# Inside the container: missing dependencies, broken image
+make docker_build_local
+make docker_run_local
+make test_api_docker
+{% if with_gcp %}
+# In production: the actually deployed URL
+make test_api_cloud
+{% endif %}```
+
+`make docker_run_local` runs the image as built; `docker compose up` runs the
+same image with `src/` mounted and `--reload`, so a code change needs no
+rebuild — the image just has to exist once (`make docker_build_local`).
+`docker compose down` removes it.
+
+### Tests
+
+```bash
+make test_all            # default run: no service required
+make test_integration    # the tests needing a real external service
+make lint                # ruff check
+make format              # ruff format
+```
+
+Tests requiring an external service carry the `integration` marker and are
+**excluded by default**: that is what lets the CI run with no secrets at all.
+
+---
+
+{% if with_gcp %}## ☁️ GCP deployment
+
+### Training VM
+
+```bash
+make vm_create      # creates the VM and its service account
+make vm_setup       # provisions the VM (uv, zsh, direnv)
+make vm_connect     # SSH
+```
+
+> ⚠️ **Cost management**: run `make vm_stop` as soon as you stop working (the CPU
+> is no longer billed, files are kept), `make vm_start` to resume, and
+> `make vm_delete` at the end of the project.
+
+### Data and artefacts
+
+```bash
+make bigquery_create_dataset
+make gcs_create_bucket
+make iam_setup_service_account
+```
+
+### API in production
+
+```bash
+make artifact_registry_create   # one-off: the repository that receives the image
+make artifact_registry_role     # one-off: your right to push to it
+make artifact_registry_auth     # one-off: your Docker's credentials
+make artifact_registry_build    # linux/amd64 image
+make artifact_registry_push     # to Artifact Registry
+make cloudrun_deploy            # to Cloud Run
+make cloudrun_url               # fetch the URL for SERVICE_URL
+```
+{% endif %}
+---
+
+## 🔁 Continuous integration
+
+`.github/workflows/` runs on every push:
+
+| Workflow | Job | Checks |
+|---|---|---|
+| `ci.yml` | **Lint** | `ruff check` + `ruff format --check` |
+| `ci.yml` | **Tests** | The tests, with no secrets (the `.env` is recreated from `.env.sample`) |
+| `docker.yml` | **Docker** | The image builds **and** the API actually answers inside the container |
+
+The Docker workflow is the only place where the `Dockerfile` is validated
+automatically — handy when the container tier of the API tests is not run
+locally.
+
+---
+
+## 🔧 Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `make: command not found` | On Windows: work inside WSL2, not native Git Bash |
+| `503 No model available` | Expected before the first training run: `make run_train` |
+{% if with_gcp %}| `SERVICE_URL is not set` | Fetch the URL with `make cloudrun_url`, then set `SERVICE_URL` |
+| The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once the cloud access is configured |
+{% endif %}
+| `uv sync --frozen` fails | `uv.lock` no longer matches `pyproject.toml`: `uv lock` |
+| Every file shows as modified | CRLF/LF line endings. `.gitattributes` normalises them: `git add --renormalize .` |
+| `Permission denied` on push | The GitHub token is missing a scope (`Contents`, `Workflows`…) |
+| `make: No rule to make target` | The target was renamed: `make help` lists the real ones |
+
+---
+
+## 🎯 Adapting this project
+
+The project runs end to end, but is deliberately generic. No column name says
+anything about a business: `numeric_feature_1` means "the first feature the
+preprocessor treats as a number".
+
+### What those names would be in a real project
+
+A project predicting a taxi fare from distance, passenger count, hour and day of
+the week would map them like this:
+
+| Here | In that project | Declared in |
+|---|---|---|
+| `numeric_feature_1` | `distance_km` — float, 0.5 to 30 | `params.NUMERIC_FEATURES` |
+| `numeric_feature_2` | `passengers` — int, 1 to 4 | `params.NUMERIC_FEATURES` |
+| `numeric_feature_3` | `hour` — int, 0 to 23 | `params.NUMERIC_FEATURES` |
+| `categorical_feature_1` | `day_of_week` — `monday`, `tuesday`, … | `params.CATEGORICAL_FEATURES` |
+| `target` | `fare` | `params.TARGET_COLUMN` |
+
+None of that belongs in this project — the table is here to show that adapting
+it is a **renaming plus a data source**, not a rewrite.
+
+### In this order
+
+1. **`params.py`** — declare your columns (`NUMERIC_FEATURES`,
+   `CATEGORICAL_FEATURES`, `TARGET_COLUMN`), your types (`DTYPES_RAW`) and your
+   business thresholds. Every other file reads them from here.
+2. **`ml_logic/demo_data.py`** — replace `generate_demo_data()` with your own, or
+   delete the module once real data flows. Together with the schema block above,
+   it is one of the only two places that know a domain.
+3. **`ml_logic/data.py`** — {% if with_gcp %}complete the TODO in
+   `get_raw_data()` (the BigQuery query), and replace{% else %}replace{% endif %}
+   the placeholder outlier rule of `clean_data()` with rules that match your
+   data.
+4. **`ml_logic/preprocessor.py`** — adapt the transformations to your columns.
+5. **`ml_logic/model.py`** — replace `Ridge` with your own estimator. The rest
+   of the pipeline does not change: `train(**model_params)` forwards the
+   hyperparameters.
+6. **`api/schemas.py`** — align the input contract with your features. This file
+   restates the schema by hand, so keep the two in step.
+7. **`ml_logic/registry.py`** — {% if with_mlflow or with_gcp %}implement the loading path for
+   {% if with_mlflow and with_gcp %}MLflow or GCS{% elif with_mlflow %}MLflow{% else %}GCS{% endif %}, if you want to move beyond
+   the local registry.{% else %}extend the local registry with the tracking service of your
+   choice.{% endif %}
+8. **Swagger documentation** — the API title and description live in
+   `api/fast.py`.
