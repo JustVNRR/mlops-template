@@ -16,13 +16,14 @@ BASE_ANSWERS = {
     "author_name": "Jane Doe",
     "author_email": "jane@example.com",
     "license": "MIT",
+    "cloud_provider": "gcp",
 }
 
 PACKAGE = BASE_ANSWERS["package_name"]
 
-# The blocks the `modules` question offers. The container is not among them: it
-# is in every project, whatever is ticked.
-MODULES = ["gcp", "mlflow", "prefect", "monitoring"]
+# Target cloud choices and optional building blocks. The container is in every project.
+CLOUD_PROVIDERS = ["none", "gcp"]
+MODULES = ["mlflow", "prefect", "monitoring"]
 
 
 @pytest.fixture

@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from conftest import BASE_ANSWERS, MODULES, PACKAGE
+from conftest import BASE_ANSWERS, CLOUD_PROVIDERS, MODULES, PACKAGE
 
 # What every project receives, whatever was ticked. The container is not a
 # building block: `make docker_build_local`, `make test_api_docker` and the
@@ -40,10 +40,8 @@ ALWAYS_THERE = [
     ".github/workflows/docker.yml",
 ]
 
-# What each building block adds. `mlflow` is missing on purpose: it adds no
-# file, it rewrites the content of files that are always there, so it gets its
-# own test.
-FILES_PER_MODULE = {
+# What each cloud provider adds.
+FILES_PER_PROVIDER = {
     "gcp": [
         "make/gcp.mk",
         "make/bigquery.mk",
@@ -61,6 +59,12 @@ FILES_PER_MODULE = {
         "tests/api/test_cloud_endpoints.py",
         ".github/workflows/deploy.yml",
     ],
+}
+
+# What each building block adds. `mlflow` is missing on purpose: it adds no
+# file, it rewrites the content of files that are always there, so it gets its
+# own test.
+FILES_PER_MODULE = {
     "prefect": [
         "prefect.yaml",
         f"src/{PACKAGE}/interface/workflow.py",
@@ -110,14 +114,24 @@ LICENSE_MARKERS = {
 }
 
 ALL_SUBSETS = [list(combo) for size in range(len(MODULES) + 1) for combo in combinations(MODULES, size)]
+ALL_CONFIGS = [(provider, subset) for provider in CLOUD_PROVIDERS for subset in ALL_SUBSETS]
+CONFIG_IDS = [f"{provider}:{'+'.join(subset) or 'none'}" for provider, subset in ALL_CONFIGS]
 
 
-@pytest.mark.parametrize("modules", ALL_SUBSETS, ids=lambda modules: "+".join(modules) or "none")
-def test_each_building_block_brings_exactly_its_files(generate, modules):
-    project = generate(modules=modules)
+@pytest.mark.parametrize(("cloud_provider", "modules"), ALL_CONFIGS, ids=CONFIG_IDS)
+def test_each_building_block_brings_exactly_its_files(generate, cloud_provider, modules):
+    project = generate(cloud_provider=cloud_provider, modules=modules)
 
     for path in ALWAYS_THERE:
         assert (project / path).exists(), f"{path} belongs to every project"
+
+    for provider, files in FILES_PER_PROVIDER.items():
+        for path in files:
+            exists = (project / path).exists()
+            if provider == cloud_provider:
+                assert exists, f"{path} is missing from a project built with cloud_provider={provider}"
+            else:
+                assert not exists, f"{path} survived in a project built with cloud_provider={cloud_provider}"
 
     for module, files in FILES_PER_MODULE.items():
         for path in files:
@@ -153,8 +167,8 @@ def test_the_license_answer_decides_which_file_lands(generate, license):
 
 
 def test_mlflow_rewrites_content_instead_of_adding_files(generate):
-    with_mlflow = generate(modules=["mlflow"])
-    without = generate(modules=[])
+    with_mlflow = generate(cloud_provider="none", modules=["mlflow"])
+    without = generate(cloud_provider="none", modules=[])
 
     assert any(dependency.startswith("mlflow") for dependency in project_dependencies(with_mlflow))
     assert not any(dependency.startswith("mlflow") for dependency in project_dependencies(without))
@@ -168,8 +182,8 @@ def test_the_container_file_knows_nothing_about_the_cloud(generate):
     # The container is in every project, so a cloud target left in its file
     # would land in a project without a cloud account. That is the rule the
     # split into `artifact_registry.mk` exists to hold.
-    for modules in ([], ["gcp"]):
-        docker_make = (generate(modules=modules) / "make/docker.mk").read_text()
+    for cloud_provider in ("none", "gcp"):
+        docker_make = (generate(cloud_provider=cloud_provider, modules=[]) / "make/docker.mk").read_text()
 
         assert "docker_build_local" in docker_make
         for target in GCP_ONLY_TARGETS:
@@ -177,7 +191,7 @@ def test_the_container_file_knows_nothing_about_the_cloud(generate):
 
 
 def test_the_gcp_targets_live_in_their_own_file(generate):
-    registry_make = (generate(modules=["gcp"]) / "make/artifact_registry.mk").read_text()
+    registry_make = (generate(cloud_provider="gcp", modules=[]) / "make/artifact_registry.mk").read_text()
 
     for target in GCP_ONLY_TARGETS:
         assert target in registry_make, f"{target} is missing from artifact_registry.mk"
@@ -186,7 +200,7 @@ def test_the_gcp_targets_live_in_their_own_file(generate):
 def test_no_gcp_target_survives_without_gcp(generate):
     # The `reduced` CI job greps `make help` for the same thing; this version
     # reads the files, so it can name what it found.
-    defined = defined_targets(generate(modules=[]))
+    defined = defined_targets(generate(cloud_provider="none", modules=[]))
     survivors = sorted(target for target in GCP_ONLY_TARGETS if target in defined)
 
     assert not survivors, f"these need a GCP project and survived: {survivors}"
@@ -198,8 +212,8 @@ def test_the_readme_only_names_targets_the_project_has(generate):
     # It is also invisible to a search for the building block's name — the cloud
     # tier is reached through `test_api_cloud`, which says neither GCP nor
     # gcloud.
-    full = generate(modules=MODULES)
-    minimal = generate(modules=[])
+    full = generate(cloud_provider="gcp", modules=MODULES)
+    minimal = generate(cloud_provider="none", modules=[])
     mentioned = {project: mentioned_targets(project) for project in (full, minimal)}
 
     for project, targets in mentioned.items():
@@ -247,17 +261,17 @@ def test_the_generated_files_are_parseable(generate):
         assert json.loads(notebook.read_text())["nbformat"] == 4
 
 
-@pytest.mark.parametrize("modules", ALL_SUBSETS, ids=lambda modules: "+".join(modules) or "none")
-def test_every_combination_lints_and_formats(generate, modules):
+@pytest.mark.parametrize(("cloud_provider", "modules"), ALL_CONFIGS, ids=CONFIG_IDS)
+def test_every_combination_lints_and_formats(generate, cloud_provider, modules):
     # The CI applies these two checks to the projects it installs, and it
-    # installs two combinations — every block, and none. The six others are
+    # installs two combinations — every block, and none. The others are
     # only asserted on what they contain, so a guard that renders invalid
     # Python for one of them would reach a user before anyone sees it.
     #
     # Ruff decides, rather than a plain parse: the tag-newline rule of
     # `copier.yml` breaks formatting well before it breaks syntax, and it is
     # the failure this template has actually met.
-    project = generate(modules=modules)
+    project = generate(cloud_provider=cloud_provider, modules=modules)
 
     for arguments in (["check"], ["format", "--check"]):
         result = subprocess.run(
@@ -268,7 +282,7 @@ def test_every_combination_lints_and_formats(generate, modules):
         )
 
         assert result.returncode == 0, (
-            f"ruff {' '.join(arguments)} failed on a project built with {modules or 'no block'}:\n"
+            f"ruff {' '.join(arguments)} failed on {cloud_provider}:{modules or 'none'}:\n"
             f"{result.stdout}{result.stderr}"
         )
 
@@ -284,6 +298,7 @@ def test_the_answers_file_records_what_was_answered(generate):
     assert answers["author_name"] == BASE_ANSWERS["author_name"]
     assert answers["version"] == BASE_ANSWERS["version"]
     assert answers["package_short_description"] == BASE_ANSWERS["package_short_description"]
+    assert answers["cloud_provider"] == BASE_ANSWERS["cloud_provider"]
     assert answers["modules"] == MODULES
 
 

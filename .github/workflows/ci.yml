@@ -254,6 +254,7 @@ jobs:
             -d "author_name=$AUTHOR_NAME" \
             -d "author_email=$AUTHOR_EMAIL" \
             -d "license=$LICENSE" \
+            -d "cloud_provider=none" \
             -d "modules=[]" \
             . "$RUNNER_TEMP/minimal"
 
@@ -330,6 +331,150 @@ jobs:
           uv run mypy src/
           uv run pytest
           make run_pipeline
+
+  iac_and_workflows:
+    name: IaC & Workflows (Terraform + actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Install actionlint
+        run: |
+          curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.4/actionlint_1.7.4_linux_amd64.tar.gz \
+            | sudo tar -xz -C /usr/local/bin actionlint
+
+      - name: Generate GCP and minimal projects
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=gcp" \
+            . "$RUNNER_TEMP/gcp"
+
+          uvx copier copy --defaults \
+            -d "project_name=Minimal Project" \
+            -d "package_name=minimal_project" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=none" \
+            -d "modules=[]" \
+            . "$RUNNER_TEMP/minimal"
+
+      - name: Validate GCP Terraform configuration
+        working-directory: ${{ runner.temp }}/gcp
+        run: |
+          terraform -chdir=infra/terraform fmt -check -recursive
+          terraform -chdir=infra/terraform init -backend=false
+          terraform -chdir=infra/terraform validate
+
+      - name: Validate generated GitHub Actions workflows (actionlint)
+        run: |
+          actionlint "$RUNNER_TEMP/gcp/.github/workflows/"*.yml
+          actionlint "$RUNNER_TEMP/minimal/.github/workflows/"*.yml
+
+  gcp_emulator:
+    name: GCP Emulator (GCS SDK + Docker E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate GCP project
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=gcp" \
+            . "$RUNNER_TEMP/gcp"
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/gcp
+        run: uv sync --all-extras
+
+      - name: Create .env from sample
+        working-directory: ${{ runner.temp }}/gcp
+        run: cp .env.sample .env
+
+      - name: Start fake-gcs-server emulator and create bucket
+        run: |
+          docker run -d --name fake-gcs --network host \
+            fsouza/fake-gcs-server:latest -scheme http -port 4443
+          for attempt in $(seq 1 20); do
+            if curl -fsS http://localhost:4443/storage/v1/b > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS -X POST http://localhost:4443/storage/v1/b \
+            -H "Content-Type: application/json" \
+            -d '{"name":"ci-test-bucket"}'
+
+      - name: Test real google-cloud-storage roundtrip (train -> delete local -> evaluate/pred)
+        working-directory: ${{ runner.temp }}/gcp
+        env:
+          MODEL_TARGET: gcs
+          BUCKET_NAME: ci-test-bucket
+          STORAGE_EMULATOR_HOST: http://localhost:4443
+        run: |
+          make run_preprocess
+          make run_train
+          rm -rf models/models
+          make run_evaluate
+          make run_pred
+
+      - name: Build serving image and test Docker startup loading model from GCS
+        working-directory: ${{ runner.temp }}/gcp
+        run: |
+          docker build --build-arg DOCKER_BASE_IMAGE=python:3.12-slim --tag api:gcs-ci .
+          docker run -d --name api-gcs-ci --network host \
+            -e PORT=8000 \
+            -e MODEL_TARGET=gcs \
+            -e BUCKET_NAME=ci-test-bucket \
+            -e STORAGE_EMULATOR_HOST=http://localhost:4443 \
+            api:gcs-ci
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health/ready > /dev/null 2>&1; then
+              echo "✅ API ready with GCS model after ${attempt} attempt(s)"
+              break
+            fi
+            sleep 2
+          done
+
+          curl -fsS http://localhost:8000/health/ready
+          resp=$(curl -fsS -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"numeric_feature_1": 5.0, "numeric_feature_2": 2, "numeric_feature_3": 14, "categorical_feature_1": "a"}')
+          echo "$resp"
+          echo "$resp" | grep -q '"prediction"'
+          echo "$resp" | grep -q '"model_version"'
+
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs api-gcs-ci 2>/dev/null || true
+          docker rm -f api-gcs-ci fake-gcs 2>/dev/null || true
 
   # The answers are free text, and they land in files that have a syntax of
   # their own: a `"` in a project name used to produce an unreadable

@@ -131,6 +131,16 @@ copyright_holder:
     ❌ The copyright holder cannot be empty: the LICENSE file is written with it.
     {% endif %}
 
+cloud_provider:
+  type: str
+  help: "Which cloud provider do you want to target?"
+  choices:
+    Google Cloud Platform (GCP):
+      value: gcp
+    None (local + Docker only):
+      value: none
+  default: gcp
+
 modules:
   type: str
   multiselect: true
@@ -138,18 +148,15 @@ modules:
     Which optional building blocks do you want to include?
     (Space toggles, Enter confirms. Drop the ones you do not need)
 
-      gcp        → BigQuery, Cloud Storage, a training VM, Cloud Run deployment
       mlflow     → Experiment tracking and model registry
       prefect    → Orchestration of the pipeline
       monitoring → Data drift detection (KS test + PSI) on prediction logs
 
   choices:
-    - gcp
     - mlflow
     - prefect
     - monitoring
   default:
-    - gcp
     - mlflow
     - prefect
     - monitoring

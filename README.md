@@ -48,7 +48,8 @@ the generated `README.md`.
 | `author_email` | **required**, refused unless it looks like an address | `pyproject.toml` |
 | `license` | `Proprietary` by default | `pyproject.toml`, and the `LICENSE` file |
 | `copyright_holder` | the author — asked only for an open license | `LICENSE` |
-| `modules` | all four by default | which optional building blocks the project gets |
+| `cloud_provider` | `gcp` by default (`gcp` or `none`) | cloud SDKs, Terraform IaC, CD workflow and Makefile cloud targets |
+| `modules` | all three by default (`mlflow`, `prefect`, `monitoring`) | which optional MLOps building blocks the project gets |
 
 The required ones have a `placeholder` and no `default`: the field shows an
 example in grey, and the question comes back until something is typed. A
@@ -90,18 +91,19 @@ other five, and a name that renders to nothing is a file Copier skips. That is
 also why the tests look for the five missing files rather than the one expected
 one — a broken condition writes all six, or none.
 
-### The building blocks
+### Cloud provider & building blocks
 
-`modules` is a multi-select. Untick what you do not need and the corresponding
-files, dependencies, Makefile targets, tests, environment variables and README
-sections simply are not there — not commented out, absent.
+`cloud_provider` chooses the target cloud (`gcp` or `none`), and `modules` is a
+multi-select for cross-cutting MLOps blocks (`mlflow`, `prefect`, `monitoring`).
+Unselected blocks have their files, dependencies, Makefile targets, tests,
+environment variables and README sections omitted completely.
 
-| Block | What it brings | Unticked, the project loses |
+| Choice | What it brings | Unselected, the project loses |
 |---|---|---|
-| `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
-| `mlflow` | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
-| `prefect` | orchestration of the full retraining cycle | `interface/workflow.py`, `prefect.yaml`, `tests/interface/test_workflow.py`, `make run_workflow`, `make prefect_deploy` |
-| `monitoring` | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
+| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
+| `mlflow` (`modules`) | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
+| `prefect` (`modules`) | orchestration of the full retraining cycle | `interface/workflow.py`, `prefect.yaml`, `tests/interface/test_workflow.py`, `make run_workflow`, `make prefect_deploy` |
+| `monitoring` (`modules`) | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
 
 Every combination the questions allow is meant to work, and
 `tests/test_project.py` tries all sixteen of them.
@@ -201,12 +203,11 @@ The repository splits into four concerns: `settings.yml`, `messages.yml`, `quest
    either character, so they are injected as they are.
 
 5. **A condition tests a computed flag, never the answer list.** `{% if with_gcp %}`
-   rather than `{% if 'gcp' in modules %}`; the four flags are derived in
-   `copier/flags.yml`. The two are not interchangeable — `modules` is what was
-   ticked, the flags are what the project is built with, and they part company
-   the moment one block implies another. None does today, which is why each
-   flag is a single line, but a file written against the list would silently
-   miss the first block that does.
+   rather than `{% if cloud_provider == 'gcp' %}`; the flags are derived in
+   `copier/flags.yml`. The two are not interchangeable — `cloud_provider` and
+   `modules` hold raw answers, while `flags.yml` derives `with_gcp`, `with_aws`,
+   `with_azure`, `with_cloud`, `with_mlflow`, `with_prefect`, and
+   `with_monitoring`.
 
 Copier filters `template/` through `.gitignore` — **including the one at the
 repository root**, since its rules apply at every level. That cuts both ways: a
@@ -229,11 +230,17 @@ uv sync && uv run pytest     # the fast loop, run from the repository root
 ```
 
 `tests/` generates projects with [pytest-copie](https://github.com/12rambau/pytest-copie)
-and reads the result from disk: every combination of building blocks, and the
-answers that break files. It says nothing about whether a generated project
-*works* — that is what the jobs below are for. When a building block gains or
-loses a file, `FILES_PER_MODULE` in `tests/test_project.py` is the list to
-update.
+and reads the result from disk: every combination of `cloud_provider` and
+`modules`, and the answers that break files. When a provider or building block
+gains or loses a file, `FILES_PER_PROVIDER` / `FILES_PER_MODULE` in
+`tests/test_project.py` is the list to update.
+
+The root CI (`.github/workflows/ci.yml`) also validates generated projects
+against:
+- `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check`
+- `actionlint` on all generated GitHub Actions workflows
+- `fsouza/fake-gcs-server` for end-to-end GCS SDK roundtrips and a Docker
+  serving smoke test loading a model directly from emulated GCS (`MODEL_TARGET=gcs`)
 
 One job generates a project from hostile answers — a quote, a backslash, a
 triple quote — and checks that each one comes back verbatim. An escaping bug is

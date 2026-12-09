@@ -202,6 +202,7 @@ def test_gcs_save_and_load_roundtrip(local_registry, monkeypatch):
         def bucket(self, name: str) -> FakeBucket:
             return FakeBucket()
 
+    monkeypatch.delenv("STORAGE_EMULATOR_HOST", raising=False)
     monkeypatch.setattr(registry.storage, "Client", FakeClient)
     monkeypatch.setattr(registry, "MODEL_TARGET", "gcs")
     monkeypatch.setattr(registry, "BUCKET_NAME", "test-bucket")
