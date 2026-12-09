@@ -48,6 +48,12 @@ variable "cloudrun_memory" {
   type        = string
   default     = "512Mi"
 }
+
+variable "enable_sql_warehouse" {
+  description = "Provision an optional BigQuery dataset and IAM permissions (disabled by default)"
+  type        = bool
+  default     = false
+}
 {% elif with_aws %}variable "region" {
   description = "AWS region for S3, ECR, App Runner, and ECS"
   type        = string
@@ -86,6 +92,18 @@ variable "apprunner_memory" {
   description = "Memory allocation for the App Runner serving instance (in MB)"
   type        = string
   default     = "2048"
+}
+
+variable "enable_sql_warehouse" {
+  description = "Provision optional Amazon Athena workgroup + Glue database (disabled by default)"
+  type        = bool
+  default     = false
+}
+
+variable "athena_database" {
+  description = "Glue/Athena database name when enable_sql_warehouse is true"
+  type        = string
+  default     = "{{ package_name }}_db"
 }
 {% elif with_azure %}variable "subscription_id" {
   description = "Azure subscription ID"
@@ -141,5 +159,36 @@ variable "container_memory" {
   description = "Memory allocated to the serving and training containers"
   type        = string
   default     = "1Gi"
+}
+
+variable "enable_sql_warehouse" {
+  description = "Provision optional Azure Synapse Serverless workspace (disabled by default)"
+  type        = bool
+  default     = false
+}
+
+variable "synapse_workspace_name" {
+  description = "Azure Synapse workspace name (required when enable_sql_warehouse is true)"
+  type        = string
+  default     = ""
+}
+
+variable "synapse_storage_account_name" {
+  description = "ADLS Gen2 storage account name for Synapse (required when enable_sql_warehouse is true)"
+  type        = string
+  default     = ""
+}
+
+variable "synapse_sql_admin_login" {
+  description = "SQL admin username for the Synapse workspace"
+  type        = string
+  default     = "sqladminuser"
+}
+
+variable "synapse_sql_admin_password" {
+  description = "SQL admin password for the Synapse workspace (sensitive)"
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 {% endif %}

@@ -265,8 +265,8 @@ jobs:
         working-directory: ${{ runner.temp }}/minimal
         run: |
           for f in make/gcp.mk make/bigquery.mk make/cloudrun.mk \
-                   make/artifact_registry.mk make/aws.mk make/ecr.mk make/apprunner.mk \
-                   make/azure.mk make/acr.mk make/container_apps.mk \
+                   make/artifact_registry.mk make/aws.mk make/athena.mk make/ecr.mk make/apprunner.mk \
+                   make/azure.mk make/synapse.mk make/acr.mk make/container_apps.mk \
                    make/terraform.mk make/monitoring.mk \
                    infra/terraform/main.tf \
                    tests/infrastructure/test_gcp_setup.py \
@@ -298,7 +298,7 @@ jobs:
           fi
 
           for f in README.md .env.sample .gitignore .dockerignore .github ; do
-            if grep -rn -i "gcp\|bigquery\|gcloud\|apprunner\|s3_bucket\|ecr_repo\|boto3\|azure_storage\|containerapp\|acr_name\|azure_blob\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
+            if grep -rn -i "gcp\|bigquery\|gcloud\|apprunner\|s3_bucket\|ecr_repo\|boto3\|athena\|azure_storage\|containerapp\|acr_name\|azure_blob\|synapse\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
               echo "❌ $f still mentions an optional building block"
               exit 1
             fi
@@ -315,7 +315,7 @@ jobs:
           targets=$(make help | sed 's/\x1b\[[0-9;]*m//g')
           echo "$targets" | grep -q docker_build_local || { echo "❌ the local build target is missing"; exit 1; }
           echo "$targets" | grep -q test_api_docker   || { echo "❌ the container test target is missing"; exit 1; }
-          if echo "$targets" | grep -qE "artifact_registry|cloudrun|ecr_|apprunner_|ecs_train_run|s3_|acr_|aca_|azure_" ; then
+          if echo "$targets" | grep -qE "artifact_registry|cloudrun|ecr_|apprunner_|ecs_train_run|s3_|athena_|acr_|aca_|azure_|synapse_" ; then
             echo "❌ a cloud-only target survived in a project without a cloud provider"
             exit 1
           fi

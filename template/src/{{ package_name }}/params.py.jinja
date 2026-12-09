@@ -64,7 +64,16 @@ def load_train_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
 # ⚙️ TYPED ENVIRONMENT SETTINGS (pydantic-settings)
 # ==============================================================================
 ModelTarget = Literal["local"{% if with_gcp %}, "gcs"{% endif %}{% if with_aws %}, "s3"{% endif %}{% if with_azure %}, "azure_blob"{% endif %}{% if with_mlflow %}, "mlflow"{% endif %}]
-DataSource = Literal["demo", "local", "duckdb"{% if with_gcp %}, "bigquery"{% endif %}{% if with_aws %}, "s3"{% endif %}{% if with_azure %}, "azure_blob"{% endif %}]
+DataSource = Literal[
+    "demo",
+    "local",
+    "duckdb"{% if with_gcp %},
+    "bigquery"{% endif %}{% if with_aws %},
+    "s3",
+    "athena"{% endif %}{% if with_azure %},
+    "azure_blob",
+    "synapse"{% endif %},
+]
 LogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
 LogFormat = Literal["console", "json"]
 
@@ -103,6 +112,8 @@ class Settings(BaseSettings):
     ecr_repo: str | None = None
     apprunner_service_name: str | None = None
     aws_endpoint_url: str | None = None
+    athena_database: str | None = None
+    athena_workgroup: str = "primary"
 
 {% endif %}{% if with_azure %}    # --- Azure infrastructure ---
     azure_location: str = "westeurope"
@@ -113,6 +124,9 @@ class Settings(BaseSettings):
     azure_data_blob: str | None = None
     acr_name: str | None = None
     aca_app_name: str | None = None
+    synapse_workspace: str | None = None
+    synapse_sql_endpoint: str | None = None
+    synapse_database: str | None = None
 
 {% endif %}{% if with_mlflow %}    # --- MLflow ---
     mlflow_tracking_uri: str | None = None
@@ -189,6 +203,8 @@ S3_DATA_KEY = settings.s3_data_key
 ECR_REPO = settings.ecr_repo
 APPRUNNER_SERVICE_NAME = settings.apprunner_service_name
 AWS_ENDPOINT_URL = settings.aws_endpoint_url
+ATHENA_DATABASE = settings.athena_database
+ATHENA_WORKGROUP = settings.athena_workgroup
 
 {% endif %}{% if with_azure %}AZURE_LOCATION = settings.azure_location
 AZURE_RESOURCE_GROUP = settings.azure_resource_group
@@ -198,6 +214,9 @@ AZURE_STORAGE_CONNECTION_STRING = settings.azure_storage_connection_string
 AZURE_DATA_BLOB = settings.azure_data_blob
 ACR_NAME = settings.acr_name
 ACA_APP_NAME = settings.aca_app_name
+SYNAPSE_WORKSPACE = settings.synapse_workspace
+SYNAPSE_SQL_ENDPOINT = settings.synapse_sql_endpoint
+SYNAPSE_DATABASE = settings.synapse_database
 
 {% endif %}{% if with_mlflow %}MLFLOW_TRACKING_URI = settings.mlflow_tracking_uri
 MLFLOW_EXPERIMENT = settings.mlflow_experiment

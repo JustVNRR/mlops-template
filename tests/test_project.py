@@ -63,12 +63,14 @@ FILES_PER_PROVIDER = {
     ],
     "aws": [
         "make/aws.mk",
+        "make/athena.mk",
         "make/ecr.mk",
         "make/apprunner.mk",
         "tests/infrastructure/test_aws_setup.py",
     ],
     "azure": [
         "make/azure.mk",
+        "make/synapse.mk",
         "make/acr.mk",
         "make/container_apps.mk",
         "tests/infrastructure/test_azure_setup.py",
@@ -112,6 +114,8 @@ AWS_ONLY_TARGETS = [
     "apprunner_logs",
     "apprunner_delete",
     "ecs_train_run",
+    "athena_create_db",
+    "athena_delete_db",
 ]
 
 AZURE_ONLY_TARGETS = [
@@ -123,6 +127,8 @@ AZURE_ONLY_TARGETS = [
     "aca_logs",
     "aca_delete",
     "aca_job_run",
+    "synapse_create_workspace",
+    "synapse_sql_endpoint",
 ]
 
 # What a file copied without being rendered keeps: a Jinja substitution

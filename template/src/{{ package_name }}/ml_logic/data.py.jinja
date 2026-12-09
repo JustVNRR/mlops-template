@@ -1,5 +1,6 @@
 import hashlib
 {% if with_cloud %}import os
+{% endif %}{% if with_aws %}import time
 {% endif %}from pathlib import Path
 
 {% if with_aws %}import boto3
@@ -10,7 +11,9 @@ from {{ package_name }}.ml_logic.demo_data import generate_demo_data
 from {{ package_name }}.ml_logic.schema import validate_processed_data
 from {{ package_name }}.params import (
     ALL_FEATURES,
-{% if with_aws %}    AWS_ENDPOINT_URL,
+{% if with_aws %}    ATHENA_DATABASE,
+    ATHENA_WORKGROUP,
+    AWS_ENDPOINT_URL,
     AWS_REGION,
 {% endif %}{% if with_azure %}    AZURE_DATA_BLOB,
     AZURE_STORAGE_ACCOUNT,
@@ -27,6 +30,8 @@ from {{ package_name }}.params import (
     PROJECT_ROOT,
 {% if with_aws %}    S3_BUCKET,
     S3_DATA_KEY,
+{% endif %}{% if with_azure %}    SYNAPSE_DATABASE,
+    SYNAPSE_SQL_ENDPOINT,
 {% endif %}    TARGET_COLUMN,
 )
 
@@ -48,7 +53,9 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
     - "duckdb"     : SQL query on local/cloud Parquet or CSV via DUCKDB_DATA_URI + DUCKDB_QUERY
 {% if with_gcp %}    - "bigquery"   : query against the project's raw table
 {% endif %}{% if with_aws %}    - "s3"         : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
+    - "athena"     : run SQL query via Amazon Athena (ATHENA_DATABASE + S3_BUCKET)
 {% endif %}{% if with_azure %}    - "azure_blob" : download CSV or Parquet blob from Azure Storage (AZURE_STORAGE_CONTAINER + AZURE_DATA_BLOB)
+    - "synapse"    : run T-SQL query via Azure Synapse Serverless (SYNAPSE_SQL_ENDPOINT + SYNAPSE_DATABASE)
 {% endif %}    """
     if DATA_SOURCE == "demo":
         logger.info("Generating the demonstration dataset...")
@@ -112,6 +119,26 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
 
         cache_path = LOCAL_DATA_PATH / "raw" / Path(S3_DATA_KEY).name
         return get_data_from_s3_with_cache(S3_BUCKET, S3_DATA_KEY, cache_path)
+
+    if DATA_SOURCE == "athena":
+        if not ATHENA_DATABASE or not S3_BUCKET:
+            raise ValueError(
+                "❌ DATA_SOURCE='athena' requires ATHENA_DATABASE and S3_BUCKET in your .env.\n"
+                "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+            )
+
+        # TODO: adapt this query to your Glue/Athena table, then return
+        #       get_data_from_athena_with_cache():
+        #
+        #   query = f"SELECT {', '.join(ALL_FEATURES + [TARGET_COLUMN])} FROM raw_data"
+        #   output_s3 = f"s3://{S3_BUCKET}/athena-results/"
+        #   cache_path = LOCAL_DATA_PATH / "raw" / f"athena_{min_date}_{max_date}.csv"
+        #   return get_data_from_athena_with_cache(ATHENA_DATABASE, query, output_s3, cache_path)
+        raise NotImplementedError(
+            "❌ DATA_SOURCE='athena': the SQL query against your Athena table still has to be written.\n"
+            "   → Complete the TODO above in ml_logic/data.py,\n"
+            "     or set DATA_SOURCE=demo / DATA_SOURCE=duckdb in your .env."
+        )
 {% endif %}{% if with_azure %}
     if DATA_SOURCE == "azure_blob":
         conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
@@ -124,6 +151,25 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
 
         cache_path = LOCAL_DATA_PATH / "raw" / Path(AZURE_DATA_BLOB).name
         return get_data_from_azure_with_cache(AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB, cache_path)
+
+    if DATA_SOURCE == "synapse":
+        if not SYNAPSE_SQL_ENDPOINT or not SYNAPSE_DATABASE:
+            raise ValueError(
+                "❌ DATA_SOURCE='synapse' requires SYNAPSE_SQL_ENDPOINT and SYNAPSE_DATABASE in your .env.\n"
+                "   → Fill them in (`make synapse_sql_endpoint`), or set DATA_SOURCE=demo to work offline."
+            )
+
+        # TODO: adapt this T-SQL query to your Synapse table or OPENROWSET view,
+        #       then return get_data_from_synapse_with_cache():
+        #
+        #   query = f"SELECT {', '.join(ALL_FEATURES + [TARGET_COLUMN])} FROM dbo.raw_data"
+        #   cache_path = LOCAL_DATA_PATH / "raw" / f"synapse_{min_date}_{max_date}.csv"
+        #   return get_data_from_synapse_with_cache(SYNAPSE_SQL_ENDPOINT, SYNAPSE_DATABASE, query, cache_path)
+        raise NotImplementedError(
+            "❌ DATA_SOURCE='synapse': the T-SQL query against your Synapse workspace still has to be written.\n"
+            "   → Complete the TODO above in ml_logic/data.py,\n"
+            "     or set DATA_SOURCE=demo / DATA_SOURCE=duckdb in your .env."
+        )
 {% endif %}
     raise ValueError(
         f"❌ Unsupported DATA_SOURCE={DATA_SOURCE!r}.\n   → Check DATA_SOURCE in your .env (or set DATA_SOURCE=demo)."
@@ -313,6 +359,47 @@ def upload_data_to_s3(data: pd.DataFrame, bucket: str, key: str) -> None:
     logger.info(f"Data uploaded to s3://{bucket}/{key} (shape {data.shape})")
 
 
+def get_data_from_athena_with_cache(
+    database: str,
+    query: str,
+    output_s3_uri: str,
+    cache_path: Path,
+    workgroup: str | None = None,
+) -> pd.DataFrame:
+    """Execute an Amazon Athena SQL query and cache the result CSV at `cache_path`."""
+    if cache_path.is_file():
+        logger.info(f"Load Athena query data from local cache: {cache_path}")
+        return pd.read_csv(cache_path)
+
+    athena = boto3.client("athena", region_name=AWS_REGION)
+    start_kwargs: dict[str, object] = {
+        "QueryString": query,
+        "QueryExecutionContext": {"Database": database},
+        "ResultConfiguration": {"OutputLocation": output_s3_uri},
+    }
+    if workgroup or ATHENA_WORKGROUP:
+        start_kwargs["WorkGroup"] = workgroup or ATHENA_WORKGROUP
+
+    execution_id = athena.start_query_execution(**start_kwargs)["QueryExecutionId"]
+    while True:
+        status = athena.get_query_execution(QueryExecutionId=execution_id)["QueryExecution"]["Status"]
+        state = status["State"]
+        if state == "SUCCEEDED":
+            break
+        if state in {"FAILED", "CANCELLED"}:
+            reason = status.get("StateChangeReason", state)
+            raise RuntimeError(f"❌ Athena query {execution_id} failed: {reason}")
+        time.sleep(1)
+
+    result_uri = output_s3_uri.rstrip("/") + f"/{execution_id}.csv"
+    bucket, key = result_uri.removeprefix("s3://").split("/", 1)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    _s3_client().download_file(bucket, key, str(cache_path))
+    df = pd.read_csv(cache_path)
+    logger.info(f"Athena data loaded, with shape {df.shape}")
+    return df
+
+
 {% endif %}{% if with_azure %}def _blob_service_client():
     """Return an Azure BlobServiceClient using connection string or DefaultAzureCredential."""
     from azure.identity import DefaultAzureCredential
@@ -357,6 +444,43 @@ def upload_data_to_azure(data: pd.DataFrame, container: str, blob_name: str) -> 
     with open(local_tmp, "rb") as handle:
         container_client.upload_blob(name=blob_name, data=handle, overwrite=True)
     logger.info(f"Data uploaded to az://{container}/{blob_name} (shape {data.shape})")
+
+
+def get_data_from_synapse_with_cache(
+    endpoint: str,
+    database: str,
+    query: str,
+    cache_path: Path,
+) -> pd.DataFrame:
+    """Execute a Synapse Serverless T-SQL query via ODBC + Microsoft Entra token and cache CSV."""
+    if cache_path.is_file():
+        logger.info(f"Load Synapse query data from local cache: {cache_path}")
+        return pd.read_csv(cache_path)
+
+    import struct
+
+    try:
+        import pyodbc
+    except ImportError as exc:
+        raise ImportError(
+            "❌ DATA_SOURCE='synapse' requires `pyodbc` and Microsoft ODBC Driver 18 for SQL Server.\n"
+            "   → Install `pyodbc`, or set DATA_SOURCE=duckdb to query Azure Blob Parquet directly."
+        ) from exc
+
+    from azure.identity import DefaultAzureCredential
+
+    token = DefaultAzureCredential().get_token("https://database.windows.net/.default").token
+    token_bytes = token.encode("utf-16-le")
+    token_struct = struct.pack(f"<I{len(token_bytes)}s", len(token_bytes), token_bytes)
+    driver = "{ODBC Driver 18 for SQL Server}"
+    conn_str = f"Driver={driver};Server={endpoint},1433;Database={database};Encrypt=yes;TrustServerCertificate=no;"
+    with pyodbc.connect(conn_str, attrs_before={1256: token_struct}) as conn:
+        df = pd.read_sql(query, conn)
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(cache_path, index=False)
+    logger.info(f"Synapse data loaded, with shape {df.shape}")
+    return df
 
 
 {% endif %}# ==============================================================================

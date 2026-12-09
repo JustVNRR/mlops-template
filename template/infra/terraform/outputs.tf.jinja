@@ -17,6 +17,11 @@ output "service_account_email" {
   description = "Runtime service account email"
   value       = google_service_account.mlops.email
 }
+
+output "bigquery_dataset_id" {
+  description = "BigQuery dataset ID (when enable_sql_warehouse = true)"
+  value       = var.enable_sql_warehouse ? google_bigquery_dataset.data[0].dataset_id : null
+}
 {% elif with_aws %}output "service_url" {
   description = "Public HTTPS URL of the deployed App Runner serving API"
   value       = "https://${aws_apprunner_service.api.service_url}"
@@ -46,6 +51,16 @@ output "runtime_role_arn" {
   description = "Runtime IAM role ARN for App Runner and ECS training tasks"
   value       = aws_iam_role.runtime.arn
 }
+
+output "athena_workgroup_name" {
+  description = "Amazon Athena workgroup name (when enable_sql_warehouse = true)"
+  value       = var.enable_sql_warehouse ? aws_athena_workgroup.mlops[0].name : null
+}
+
+output "athena_database_name" {
+  description = "Glue/Athena database name (when enable_sql_warehouse = true)"
+  value       = var.enable_sql_warehouse ? aws_glue_catalog_database.data[0].name : null
+}
 {% elif with_azure %}output "service_url" {
   description = "Public HTTPS URL of the deployed Azure Container App API"
   value       = "https://${azurerm_container_app.api.ingress[0].fqdn}"
@@ -69,5 +84,10 @@ output "storage_account_name" {
 output "managed_identity_client_id" {
   description = "User-assigned managed identity client ID"
   value       = azurerm_user_assigned_identity.mlops.client_id
+}
+
+output "synapse_sql_ondemand_endpoint" {
+  description = "Azure Synapse Serverless SQL endpoint (when enable_sql_warehouse = true)"
+  value       = var.enable_sql_warehouse ? azurerm_synapse_workspace.mlops[0].connectivity_endpoints["sqlOnDemand"] : null
 }
 {% endif %}

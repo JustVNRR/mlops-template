@@ -18,8 +18,8 @@ Generated from the
 | **Docker** | Step 2 of the API tests, and the image build | [Docker Desktop](https://www.docker.com/products/docker-desktop/) |
 | **git** | Obviously | — |
 {% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
-{% elif with_aws %}| **AWS CLI v2** | Everything under `make/aws.mk`, `ecr.mk`, `apprunner.mk` | [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
-{% elif with_azure %}| **Azure CLI** | Everything under `make/azure.mk`, `acr.mk`, `container_apps.mk` | [Install](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) |
+{% elif with_aws %}| **AWS CLI v2** | Everything under `make/aws.mk`, `athena.mk`, `ecr.mk`, `apprunner.mk` | [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
+{% elif with_azure %}| **Azure CLI** | Everything under `make/azure.mk`, `synapse.mk`, `acr.mk`, `container_apps.mk` | [Install](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) |
 {% endif %}
 
 > **On Windows: use WSL2.** This project is *nix-first (make, bash, sed, Ubuntu
@@ -113,7 +113,7 @@ commented contract). The variables that matter at startup:
 | Variable | Default | Purpose |
 |---|---|---|
 | `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_azure %}, `azure_blob`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
-| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic), `local` (`LOCAL_DATA_FILE`), `duckdb` (`DUCKDB_DATA_URI`){% if with_gcp %}, or `bigquery`{% elif with_aws %}, or `s3`{% elif with_azure %}, or `azure_blob`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic), `local` (`LOCAL_DATA_FILE`), `duckdb` (`DUCKDB_DATA_URI`){% if with_gcp %}, or `bigquery`{% elif with_aws %}, `s3`, or `athena`{% elif with_azure %}, `azure_blob`, or `synapse`{% endif %} |
 | `LOCAL_DATA_FILE` | — | Path to a local `.csv` or `.parquet` file when `DATA_SOURCE=local` |
 | `DUCKDB_DATA_URI` | — | Local path/glob{% if with_gcp %} or `gs://`{% elif with_aws %} or `s3://`{% elif with_azure %} or `az://`{% endif %} Parquet/CSV URI when `DATA_SOURCE=duckdb` |
 | `DUCKDB_QUERY` | `SELECT * FROM raw_data` | Optional SQL query executed by DuckDB against the `raw_data` view |
@@ -264,8 +264,8 @@ Tests requiring an external service carry the `integration` marker and are
 ```bash
 cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
 make tf_init        # initialize Terraform providers
-make tf_plan        # preview resources (Bucket, BQ, Artifact Registry, IAM, Cloud Run Service & Training Job)
-make tf_apply       # provision the stack
+make tf_plan        # preview core resources (Bucket, Artifact Registry, IAM, Cloud Run Service & Job)
+make tf_apply       # provision core stack (pass TF_VAR_enable_sql_warehouse=true to also create BigQuery)
 make cloudrun_job_run  # execute the containerized training job on Cloud Run
 ```
 
@@ -295,15 +295,17 @@ make cloudrun_url               # fetch the URL for SERVICE_URL
 ```bash
 cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
 make tf_init        # initialize Terraform AWS provider
-make tf_plan        # preview resources (S3, ECR, IAM, App Runner Service & ECS Task)
-make tf_apply       # provision the stack
+make tf_plan        # preview core resources (S3, ECR, IAM, App Runner Service & ECS Task)
+make tf_apply       # provision core stack (pass TF_VAR_enable_sql_warehouse=true to also create Athena/Glue)
 make ecs_train_run  # execute the containerized training task on ECS Fargate
 ```
 
-### Storage and container registry
+### Data, storage and container registry
 
 ```bash
 make s3_create_bucket   # one-off: S3 bucket for raw data and models
+make athena_create_db   # optional: Athena/Glue database
+make athena_show        # list Glue catalog tables
 make ecr_create         # one-off: Amazon ECR repository
 make ecr_auth           # authenticate local Docker to ECR
 make ecr_build          # build linux/amd64 image
@@ -325,20 +327,22 @@ make apprunner_delete   # delete the App Runner service
 ```bash
 cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
 make tf_init        # initialize Terraform AzureRM provider
-make tf_plan        # preview resources (Storage, ACR, Identity, Container App & Job)
-make tf_apply       # provision the stack
+make tf_plan        # preview core resources (Storage, ACR, Identity, Container App & Job)
+make tf_apply       # provision core stack (pass TF_VAR_enable_sql_warehouse=true to also create Synapse Serverless)
 make aca_job_run    # start the containerized training job on Azure Container Apps
 ```
 
-### Storage and container registry
+### Data, storage and container registry
 
 ```bash
-make azure_create_rg        # one-off: Resource Group
-make azure_create_storage   # one-off: Storage Account and private models container
-make acr_create             # one-off: Azure Container Registry
-make acr_auth               # authenticate local Docker to ACR
-make acr_build              # build linux/amd64 image
-make acr_push               # push image to ACR
+make azure_create_rg          # one-off: Resource Group
+make azure_create_storage     # one-off: Storage Account and private models container
+make synapse_create_workspace # optional: ADLS Gen2 + Synapse Serverless SQL workspace
+make synapse_sql_endpoint     # fetch SYNAPSE_SQL_ENDPOINT for serverless SQL
+make acr_create               # one-off: Azure Container Registry
+make acr_auth                 # authenticate local Docker to ACR
+make acr_build                # build linux/amd64 image
+make acr_push                 # push image to ACR
 ```
 
 ### Serving API

@@ -1,269 +1,188 @@
-# 🚀 MLOps Template
+# MLOps Template
 
-A [Copier](https://copier.readthedocs.io) template for a Machine Learning
-project: training, experiment tracking, a serving API and cloud deployment (GCP, AWS, or Azure) —
-driven by a Makefile, checked by a CI, and **runnable straight away, with no
-cloud account**.
+[![CI](https://github.com/JustVNRR/mlops-template/actions/workflows/ci.yml/badge.svg)](https://github.com/JustVNRR/mlops-template/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
+[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/copier-org/copier)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+![Clouds](https://img.shields.io/badge/clouds-GCP%20%7C%20AWS%20%7C%20Azure-0A66C2.svg)
+![Terraform](https://img.shields.io/badge/IaC-Terraform-7B42BC.svg?logo=terraform&logoColor=white)
 
-## 📋 Prerequisites
+A [Copier](https://copier.readthedocs.io) template for production-ready Machine Learning projects: reproducible training pipelines, FastAPI model serving, DuckDB SQL-on-Parquet querying, multi-stage Docker images, Terraform IaC, and keyless OIDC/WIF CI/CD across **GCP**, **AWS**, **Azure**, or **local-only**. Runs end-to-end out of the box with no cloud account required.
 
-Three things on your machine:
+## Table of Contents
 
-| | What it is for | Install |
+- [Key Features](#key-features)
+- [Prerequisites](#prerequisites)
+- [Quick Start](#quick-start)
+- [Cloud Providers](#cloud-providers)
+- [Optional MLOps Modules](#optional-mlops-modules)
+- [Makefile Commands](#makefile-commands)
+- [Template Options](#template-options)
+- [Generated Project Overview](#generated-project-overview)
+- [Updating a Generated Project](#updating-a-generated-project)
+- [Contributing & Testing the Template](#contributing--testing-the-template)
+
+## Key Features
+
+- **End-to-end ML pipeline**: `preprocess` -> `train` -> `evaluate` -> `predict` driven by `make`, supporting synthetic demo data (`demo`), local CSV/Parquet files (`local`), cloud SDK sources, and **DuckDB SQL-on-Parquet** (`duckdb`) over local globs or `gs://` / `s3://` / `az://` buckets.
+- **Production serving API (FastAPI)**: `/health/live`, `/health/ready`, `/metrics` (Prometheus), `GET /model`, token-guarded `PUT /model` hot-swap, `/predict`, `/predict_batch`, structured JSON logging, and JSONL prediction audit logs.
+- **Data & artifact safety**: Pandera schema validation shared with Pydantic API contracts, typed `pydantic-settings` config, versioned `config/train.yaml`, and SHA-256 checksums + `.meta.json` provenance manifests on every saved model.
+- **Multi-stage Docker builds**: builds a lean `serving` image by default (excluding `[training]` extras like DuckDB or BigQuery) and an optional `--target training` image with pre-cached DuckDB cloud extensions (`httpfs` / `azure`).
+- **Multi-cloud parity**: Terraform infrastructure, keyless OIDC/WIF GitHub Actions CD, and Makefile operational targets aligned across GCP, AWS, and Azure — or omitted cleanly when targeting local + Docker only (`none`).
+- **Quality gates out of the box**: `uv`, `ruff`, `mypy`, tiered `pytest` (in-memory, Docker, cloud), `pre-commit`, and GitHub Actions CI + Trivy container scanning.
+
+## Prerequisites
+
+To generate a project from this template:
+
+| Tool | Role | Install |
 |---|---|---|
-| **uv** | runs everything in the generated project — the virtualenv, the lock file, every Makefile target | `pip install uv`, or the [standalone installer](https://docs.astral.sh/uv/getting-started/installation/) |
-| **Copier** | generates the project — once | `uv tool install copier` |
-| **git** | Copier clones the template from GitHub before it can ask anything | your package manager, or [git-scm.com](https://git-scm.com/downloads) |
+| **uv** | Python interpreter management, virtualenvs, `uv.lock`, and running `make` commands | [Install uv](https://docs.astral.sh/uv/getting-started/installation/) |
+| **Copier** | Interactive project scaffolding (`>= 9`) | `uv tool install copier` |
+| **git** | Required by Copier to fetch the template | [Install git](https://git-scm.com/downloads) |
 
-uv is the one that stays: Copier runs once, at generation, while uv sits behind
-every command the project will ever run. It also brings its own Python — the
-project pins its version in `.python-version`, and uv installs it if you do not
-have it.
+To build and run the generated project: **GNU `make`** and **Docker**. On Windows, run inside **WSL2** so `make` and Unix shell recipes work natively.
 
-## 🚀 Generate a project
+## Quick Start
+
+Generate a project interactively and run the full local pipeline:
 
 ```bash
-copier copy gh:JustVNRR/mlops-template <project-folder>
-cd <project-folder>
+copier copy gh:JustVNRR/mlops-template my-ml-project
+cd my-ml-project
+
+cp .env.sample .env
+uv sync --all-extras          # creates .venv/ and generates uv.lock
+
+make run_pipeline             # preprocess -> train -> evaluate -> predict
+make run_local_api            # starts FastAPI at http://127.0.0.1:8000
 ```
 
-Copier asks a few questions, writes the project, and prints the next steps. No
-`git clone`, no renaming script, nothing to delete afterwards.
+> Commit the generated `uv.lock`: CI workflows (`uv sync --frozen`) and the `Dockerfile` rely on it.
 
-The generated project runs `make run_pipeline` immediately: it ships with a
-synthetic demonstration dataset, so the whole pipeline — preprocess, train,
-evaluate, predict — works before you have a cloud account or a single row of
-real data. Replacing the demonstration pieces with your own is the subject of
-the generated `README.md`.
+For non-interactive generation (scripts or CI):
 
-## ❓ The questions
-
-| Question | Answer | What it drives |
-|---|---|---|
-| `project_name` | **required** — suggested in grey as a placeholder | README title, the package docstring |
-| `package_name` | derived from the name above | `src/`, every import, `uvicorn`, custom commands |
-| `version` | `0.1.0`, refused unless it is `MAJOR.MINOR.PATCH` | `pyproject.toml` |
-| `package_short_description` | the project name | `pyproject.toml` description |
-| `author_name` | **required** | `pyproject.toml` |
-| `author_email` | **required**, refused unless it looks like an address | `pyproject.toml` |
-| `license` | `Proprietary` by default | `pyproject.toml`, and the `LICENSE` file |
-| `copyright_holder` | the author — asked only for an open license | `LICENSE` |
-| `cloud_provider` | `gcp` by default (`gcp`, `aws`, `azure`, or `none`) | cloud SDKs, Terraform IaC, CD workflow and Makefile cloud targets |
-| `modules` | all three by default (`mlflow`, `prefect`, `monitoring`) | which optional MLOps building blocks the project gets |
-
-The required ones have a `placeholder` and no `default`: the field shows an
-example in grey, and the question comes back until something is typed. A
-placeholder alone would accept an empty answer without a word, which is why
-each of them also carries a `validator`. That also means `copier copy
---defaults` needs those three answers passed with `-d` — which is what the CI
-does.
-
-The email address is held to a tighter rule than "not empty", because the build
-backend parses that field: hatchling reads `authors[].email` and refuses to
-build a project whose address is malformed. A space, or a domain without a dot,
-and the generated project cannot even `uv sync`. The validator accepts what
-hatchling accepts, minus the exotic forms nobody types.
-
-The version is held to a rule of its own, for the same reason: hatchling reads
-`project.version` and refuses to build what it cannot parse — `abc` and an
-empty string both stop it. The rule runs the **other way** from the email rule,
-though: it is narrower than what hatchling takes. `MAJOR.MINOR.PATCH` is the one
-shape everybody writes, and asking only for that lets the message name an
-example instead of a grammar. So `1.0`, which hatchling accepts, is refused with
-an instruction to write `1.0.0`.
-
-`package_short_description` is the one question whose default is another answer,
-which keeps the generated `pyproject.toml` unchanged for anyone who presses
-Enter. A title is a poor description, but it is a better one than an empty
-string.
-
-The license list is the one [NLeSC/python-template](https://github.com/NLeSC/python-template)
-offers — Apache-2.0, MIT, BSD-3-Clause, ISC, GPL-3.0-or-later, LGPL-3.0-or-later
-— with `Proprietary` in place of their `Other`. "Not one of these, all rights
-reserved" is a decision a project can make, not a blank to fill in later, and it
-is the default. The six open licenses each write their `LICENSE` text, and ask
-who holds the copyright; `Proprietary` writes no file and asks nothing, because
-there is no text to put the name in.
-
-Only one of the six is ever written, and the condition is in the **filename**:
-`{% if license == 'MIT' %}LICENSE{% endif %}.jinja` renders to nothing for the
-other five, and a name that renders to nothing is a file Copier skips. That is
-also why the tests look for the five missing files rather than the one expected
-one — a broken condition writes all six, or none.
-
-### Cloud provider & building blocks
-
-`cloud_provider` chooses the target cloud (`gcp`, `aws`, `azure`, or `none`), and `modules` is a
-multi-select for cross-cutting MLOps blocks (`mlflow`, `prefect`, `monitoring`).
-Unselected blocks have their files, dependencies, Makefile targets, tests,
-environment variables and README sections omitted completely.
-
-| Choice | What it brings | Unselected, the project loses |
-|---|---|---|
-| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, Cloud Run, Artifact Registry, Terraform IaC, WIF CD workflow | `make/{gcp,bigquery,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, GCP dependencies & tests, `DATA_SOURCE=bigquery` |
-| `aws` (`cloud_provider`) | S3 data & model registry, ECR, App Runner API, ECS Fargate training, Terraform IaC, OIDC CD workflow | `make/{aws,ecr,apprunner,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, `boto3`/`moto` & AWS tests, `DATA_SOURCE=s3` |
-| `azure` (`cloud_provider`) | Azure Blob Storage data & model registry, ACR, Container Apps API & Job, Terraform IaC, OIDC CD workflow | `make/{azure,acr,container_apps,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, Azure SDKs & tests, `DATA_SOURCE=azure_blob` |
-| `mlflow` (`modules`) | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
-| `prefect` (`modules`) | orchestration of the full retraining cycle | `interface/workflow.py`, `prefect.yaml`, `tests/interface/test_workflow.py`, `make run_workflow`, `make prefect_deploy` |
-| `monitoring` (`modules`) | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
-
-Every combination the questions allow is meant to work, and
-`tests/test_project.py` tries all 32 of them.
-
-The container is deliberately **not** on that list. `Dockerfile`,
-`docker-compose.yml`, `make/docker.mk` and the container tier of the API tests
-have nothing to do with the cloud: they are how the API is run under the
-conditions it meets in production, and how the image that a deployment needs
-gets built. Unticking everything still leaves `make docker_build_local` and
-`make test_api_docker`.
-
-`gcp`, `aws`, and `azure` do not reach into `make/docker.mk`. Publishing an
-image to Artifact Registry, Amazon ECR, or Azure Container Registry needs a cloud
-account, whereas `make/docker.mk` ships to every project — so cloud registry
-targets live in `make/artifact_registry.mk` (`gcp`), `make/ecr.mk` (`aws`), or
-`make/acr.mk` (`azure`).
-
-### What the project owns
-
-Four files belong to the generated project from the moment it exists:
-`.gitignore`, `README.md`, the notebooks and `LICENSE`. `_skip_if_exists` means
-the template never touches them again — not on `copier update`, and not on a
-second `copier copy --overwrite` — so the user can make them theirs without
-wondering what the next update will do to them.
-
-`LICENSE` is on that list for a reason of its own. A legal document is not
-something the template should keep an opinion about after the fact: it carries
-the year of generation and nothing the template will ever need to correct, and
-a project that added its own clauses would lose them to an update that had no
-business touching it.
-
-Nothing else is on that list. The files the generated `README.md` invites the
-user to adapt — `params.py`, `data.py`, `model.py` and the rest — are code, and
-a fix to code has to be able to reach a project that already exists. Updating
-those is safe already: `copier update` applies a three-way patch, so a template
-change lands without erasing what the user wrote around it, and a genuine
-conflict is reported rather than applied.
-
-## 🗂️ This repository
-
-This repository is a **template**, not a project: there is no installable
-package and nothing to run. Everything a generated project receives lives under
-`template/`.
-
+```bash
+copier copy --defaults \
+  -d "project_name=My ML Project" \
+  -d "author_name=Jane Doe" \
+  -d "author_email=jane@example.com" \
+  -d "cloud_provider=aws" \
+  gh:JustVNRR/mlops-template my-ml-project
 ```
+
+## Cloud Providers
+
+The `cloud_provider` question selects one target cloud (`gcp`, `aws`, `azure`, or `none`). Unselected providers have all of their files, SDK dependencies, Terraform definitions, workflows, and `make` targets omitted from the generated project.
+
+| Capability | `gcp` | `aws` | `azure` | `none` |
+|---|---|---|---|---|
+| **Model registry (`MODEL_TARGET`)** | GCS (`gcs`) | S3 (`s3`) | Azure Blob (`azure_blob`) | Local disk (`local`) |
+| **Native data source** | BigQuery (`bigquery`) | S3 (`s3`) | Azure Blob (`azure_blob`) | `demo` / `local` |
+| **DuckDB SQL-on-Parquet** | `gs://` via `gcsfs` | `s3://` via `httpfs` | `az://` via `azure` | Local paths / globs |
+| **Cloud SQL warehouse (opt-in)** | BigQuery (`bigquery`) | Amazon Athena (`athena`) | Synapse Serverless (`synapse`) | — |
+| **Container registry** | Artifact Registry | Amazon ECR | Azure Container Registry | Local Docker |
+| **Serving API** | Cloud Run Service | AWS App Runner | Azure Container Apps | Local Docker (`Dockerfile`) |
+| **Training job** | Cloud Run Job | ECS Fargate Task | Container Apps Job | Local / Docker `--target training` |
+| **IaC & CD** | Terraform (`google`) + WIF | Terraform (`aws`) + OIDC | Terraform (`azurerm`) + OIDC | — |
+
+> Cloud SQL warehouses are disabled by default in Terraform (`enable_sql_warehouse = false`); enable them only if needed with `make tf_apply TF_VAR_enable_sql_warehouse=true` or use DuckDB directly on Parquet files.
+
+## Optional MLOps Modules
+
+The `modules` multi-select adds cross-cutting MLOps capabilities independently of your cloud choice:
+
+| Module | What it adds | Main entrypoints |
+|---|---|---|
+| `mlflow` | Experiment tracking (`@mlflow_run`), model registry logging, and alias-based promotion (`champion`) | `MODEL_TARGET=mlflow`, `ml_logic/registry.py` |
+| `prefect` | Scheduled retraining workflow with champion-vs-challenger gating and optional drift checks | `make run_workflow`, `make prefect_deploy`, `prefect.yaml` |
+| `monitoring` | Statistical data drift detection (Kolmogorov-Smirnov test + PSI) comparing live predictions against training data | `make run_drift_report`, `monitoring/drift.py` |
+
+## Makefile Commands
+
+Generated projects ship modular `make/*.mk` files matching your answers. Run `make help` inside a generated project to list the exact targets available.
+
+| File | Included when | Main targets |
+|---|---|---|
+| `Makefile` | Always | `help`, `local_setup` (`make/local.mk`), `init_data_folders`, `reinstall_package`, `clean` |
+| `make/pipeline.mk` | Always (+ `prefect`) | `run_preprocess`, `run_train`, `run_evaluate`, `run_pred`, `run_pipeline`, `run_local_api`; `run_workflow`, `prefect_deploy` (if `prefect`) |
+| `make/tests.mk` | Always (+ any cloud) | `lint`, `lint_fix`, `format`, `typecheck`, `test_all`, `test_infrastructure`, `test_api_local`, `test_api_docker`; `test_api_cloud` (if `cloud_provider != none`) |
+| `make/docker.mk` | Always | `docker_build_local`, `docker_run_local` |
+| `make/github.mk` | Always | `gh_auth_https`, `gh_auth_ssh`, `gh_pr_create`, `gh_pr_toreview`, `gh_pr_wip`, `gh_pr_ls` |
+| `make/monitoring.mk` | `monitoring` selected | `run_drift_report` |
+| `make/terraform.mk` | `cloud_provider != none` | `tf_init`, `tf_plan`, `tf_apply`, `tf_destroy` |
+| `make/gcp.mk`, `bigquery.mk`, `artifact_registry.mk`, `cloudrun.mk` | `cloud_provider = gcp` | `gcp_project_list`, `gcs_*`, `iam_setup_service_account`, `bigquery_*`, `artifact_registry_*`, `cloudrun_*` |
+| `make/aws.mk`, `athena.mk`, `ecr.mk`, `apprunner.mk` | `cloud_provider = aws` | `aws_whoami`, `s3_*`, `athena_*`, `ecr_*`, `apprunner_*`, `ecs_train_run` |
+| `make/azure.mk`, `synapse.mk`, `acr.mk`, `container_apps.mk` | `cloud_provider = azure` | `azure_whoami`, `azure_create_rg`, `azure_create_storage`, `azure_delete_rg`, `synapse_*`, `acr_*`, `aca_*` |
+
+## Template Options
+
+| Question | Default | Description |
+|---|---|---|
+| `project_name` | *(required)* | Human-readable project name used in docs and package metadata |
+| `package_name` | derived snake_case | Python import package name under `src/` |
+| `version` | `0.1.0` | Initial semantic version (`MAJOR.MINOR.PATCH`) |
+| `package_short_description` | `<project_name>` | Package summary in `pyproject.toml` |
+| `author_name` | *(required)* | Author name in `pyproject.toml` and open-source `LICENSE` |
+| `author_email` | *(required)* | Valid email address in `pyproject.toml` |
+| `license` | `Proprietary` | `Proprietary` (no `LICENSE` file) or OSS (`Apache-2.0`, `MIT`, `BSD-3-Clause`, `ISC`, `GPL-3.0-or-later`, `LGPL-3.0-or-later`) |
+| `copyright_holder` | `<author_name>` | Shown in `LICENSE` when an open-source license is chosen |
+| `cloud_provider` | `gcp` | Target cloud: `gcp`, `aws`, `azure`, or `none` |
+| `modules` | all selected | Multi-select: `mlflow`, `prefect`, `monitoring` |
+
+## Generated Project Overview
+
+```text
 .
-├── copier.yml      # an index: one !include per section, and nothing else
-├── copier/         # the sections themselves — settings, messages, questions, flags
-├── README.md       # this file — about the template
-├── pyproject.toml  # the template's OWN tests: nothing is built or published
-├── tests/          # generates projects, then asserts on what came out
-├── .github/        # generates a project, then validates THAT project
-├── LICENSE         # Apache-2.0, the license of the template itself
-└── template/       # everything the generated project receives, verbatim
+├── config/train.yaml           # hyperparameters, split ratio, MAE threshold
+├── src/<package_name>/
+│   ├── params.py               # typed pydantic-settings config + schema constants
+│   ├── api/                    # FastAPI app, schemas, Prometheus metrics, JSONL audit log
+│   ├── interface/              # CLI steps (main.py) + optional Prefect flow (workflow.py)
+│   ├── monitoring/             # optional KS + PSI drift detection (drift.py)
+│   └── ml_logic/               # data loader (+ DuckDB), Pandera schemas, preprocessor, model, registry
+├── make/                       # domain Makefiles (pipeline, docker, tests + selected cloud)
+├── infra/terraform/            # declarative IaC for GCP, AWS, or Azure (when cloud_provider != none)
+├── tests/                      # unit, API, Docker, infrastructure, and integration tests
+├── notebooks/                  # data exploration and API usage notebooks
+├── Dockerfile                  # multi-stage image (training + lean serving by default)
+├── .github/workflows/          # ci.yml, docker.yml, and OIDC/WIF deploy.yml (when cloud_provider != none)
+└── pyproject.toml              # dependencies, [training] extras, ruff, mypy, pytest config
 ```
 
-The repository splits into four concerns: `settings.yml`, `messages.yml`, `questions.yml` and `flags.yml`. Two rules come with it:
+## Updating a Generated Project
 
-- **A key starting with `_` is a setting; anything else is a question.** That is
-  Copier's own rule, not ours, and it is what makes the four sections
-  interchangeable — `_message_after_copy` is the setting `message_after_copy`.
-- **The four list-valued settings** (`_exclude`, `_skip_if_exists`, …)
-  **are concatenated** across the documents, so their entries can be split
-  wherever they read best. For any other key, the last document wins — which is
-  why the flags, derived from the answers, are in the last one.
-
-### Rules when editing the template
-
-1. **A file whose content depends on an answer must be named `*.jinja`.** Copier
-   copies every other file byte for byte; only suffixed files are rendered, and
-   the suffix is stripped on output. A file left without the suffix keeps
-   `{{ package_name }}` literally — a silent, confusing failure.
-
-2. **A file that must NOT be rendered has to stay without the suffix.** GitHub
-   Actions expressions (`${{ github.workflow }}`) and Go templates
-   (`{{.Ports}}`) are perfectly valid inside un-suffixed files, and Jinja would
-   choke on them. This is why the shipped CI workflow carries no suffix.
-
-3. **A Jinja tag does not swallow the newline that follows it** — only the text
-   after the tag on the same line is emitted. So `{% endif %}` at the end of a
-   line always emits that newline, while `{% endif %}` followed by content
-   emits the content and nothing more. Two consequences, both met in practice:
-   a closing tag at the end of a file leaves a trailing blank line that
-   `ruff format --check` rejects, and a guard whose two branches need different
-   blank-line counts cannot satisfy both. The shape that works everywhere is an
-   opening tag glued to the first line of content and a closing tag glued to
-   the next line of content; when that is not enough, move the guard away from
-   the boundary it sits on.
-
-4. **A free-text answer is escaped before it lands in a file that has a syntax
-   of its own.** The answer is free text; `pyproject.toml` and the docstring of
-   `__init__.py` are not. Written raw, `Mr. "Quoted" Project` produced a
-   `pyproject.toml` that nothing could parse — and Copier exited 0 without a
-   word. So an answer goes through
-   `replace('\\', '\\\\') | replace('"', '\\"')` — the backslash first, always —
-   wherever a quote or a backslash would mean something. `package_name`
-   (regex-validated) and `license` (a fixed list of choices) cannot contain
-   either character, so they are injected as they are.
-
-5. **A condition tests a computed flag, never the answer list.** `{% if with_gcp %}`
-   rather than `{% if cloud_provider == 'gcp' %}`; the flags are derived in
-   `copier/flags.yml`. The two are not interchangeable — `cloud_provider` and
-   `modules` hold raw answers, while `flags.yml` derives `with_gcp`, `with_aws`,
-   `with_azure`, `with_cloud`, `with_mlflow`, `with_prefect`, and
-   `with_monitoring`.
-
-Copier filters `template/` through `.gitignore` — **including the one at the
-repository root**, since its rules apply at every level. That cuts both ways: a
-leftover from a local run (a dataset, a virtualenv) is skipped for free, but a
-file you *want* to ship must not match an ignore rule. This is exactly how
-`.env.sample.jinja` disappeared once: `template/.gitignore` ignored `.env.*`,
-and only `.env.sample` was exempted.
-
-`_exclude` in `copier/settings.yml` covers the rest: the runtime directories under
-`models/`, which no ignore rule mentions, and the optional building blocks.
-
-## ✅ How this repository is validated
-
-Most of the CI generates a real project from the template and runs lint, tests
-and the Docker smoke test **inside it** — the only validation that means
-anything, since the template's own sources are not valid Python.
+To pull upstream improvements from this template into an existing project:
 
 ```bash
-uv sync && uv run pytest     # the fast loop, run from the repository root
+copier update
 ```
 
-`tests/` generates projects with [pytest-copie](https://github.com/12rambau/pytest-copie)
-and reads the result from disk: every combination of `cloud_provider` and
-`modules`, and the answers that break files. When a provider or building block
-gains or loses a file, `FILES_PER_PROVIDER` / `FILES_PER_MODULE` in
-`tests/test_project.py` is the list to update.
+Four user-owned files are listed under `_skip_if_exists` and are never overwritten after initial generation: `.gitignore`, `README.md`, `notebooks/*.ipynb`, and `LICENSE`.
 
-The root CI (`.github/workflows/ci.yml`) also validates generated projects
-against:
-- `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check` (GCP, AWS, and Azure templates)
-- `actionlint` on all generated GitHub Actions workflows
-- `fsouza/fake-gcs-server` for end-to-end GCS SDK roundtrips, DuckDB `gs://` SQL
-  queries (`gcsfs`), and a Docker serving smoke test loading a model directly
-  from emulated GCS (`MODEL_TARGET=gcs`)
-- `moto_server` for end-to-end `boto3` S3 roundtrips (`@mock_aws` unit tests + HTTP
-  emulator), DuckDB `s3://` SQL queries (`httpfs`), and Docker training/serving
-  smoke tests (`--target training` pre-cached extensions + `MODEL_TARGET=s3`)
-- `mcr.microsoft.com/azure-storage/azurite` for end-to-end `azure-storage-blob`
-  roundtrips, DuckDB `az://` SQL queries, and Docker training/serving smoke tests
-  (`--target training` pre-cached extensions + `MODEL_TARGET=azure_blob`)
+## Contributing & Testing the Template
 
-One job generates a project from hostile answers — a quote, a backslash, a
-triple quote — and checks that each one comes back verbatim. An escaping bug is
-invisible in the other jobs: they answer with friendly names. It also checks
-that a malformed email address is refused, not written out.
+This repository holds only the template and its validation harness:
 
-Changes to the template are therefore still checked by pushing a branch and
-reading the CI, which is what installs, lints and runs the generated projects.
+- `copier.yml` & `copier/` — template settings, post-copy messages, questions, and derived flags
+- `template/` — Jinja templates and static files copied into generated projects
+- `tests/` — template test suite using `pytest-copie`
+- `.github/workflows/ci.yml` — full validation pipeline
 
-## 📦 What a generated project contains
+Run the template test suite locally:
 
-A FastAPI service, a scikit-learn pipeline driven by a Makefile, a local model
-registry, notebooks, a test suite split by tier (in memory, container,
-deployed), and — depending on `cloud_provider` and `modules` — GCP, AWS, or Azure
-deployment paths, MLflow tracking and Prefect orchestration. The generated
-`README.md` documents exactly what that project contains, and nothing else.
+```bash
+uv sync
+uv run pytest
+```
+
+On every push to `main`, GitHub Actions runs **10 validation jobs** covering:
+- All **32 combinations** of `cloud_provider × modules` (`ruff check`, `ruff format --check`, file inclusion/exclusion, `README` target consistency, hostile-character escaping).
+- `terraform fmt -check`, `terraform init -backend=false`, `terraform validate` (GCP, AWS, Azure) and `actionlint` on all generated workflows.
+- Lean `Dockerfile` serving build + Trivy scan + verification that `ml_logic.data` imports without `[training]` extras.
+- End-to-end SDK + DuckDB SQL-on-Parquet + `--target training` Docker + serving API tests against real local cloud emulators:
+  - **GCP**: `fsouza/fake-gcs-server` (`gcs` + `gs://` via `gcsfs`)
+  - **AWS**: `@mock_aws` & `moto_server` (`s3` + `s3://` via `httpfs`)
+  - **Azure**: `mcr.microsoft.com/azure-storage/azurite` (`azure_blob` + `az://` via `azure`)

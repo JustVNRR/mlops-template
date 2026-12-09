@@ -4,12 +4,14 @@
 }
 
 locals {
-  required_apis = [
-    "run.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "bigquery.googleapis.com",
-    "storage.googleapis.com",
-  ]
+  required_apis = concat(
+    [
+      "run.googleapis.com",
+      "artifactregistry.googleapis.com",
+      "storage.googleapis.com",
+    ],
+    var.enable_sql_warehouse ? ["bigquery.googleapis.com"] : []
+  )
 }
 
 resource "google_project_service" "enabled" {
@@ -32,6 +34,7 @@ resource "google_storage_bucket" "models" {
 }
 
 resource "google_bigquery_dataset" "data" {
+  count      = var.enable_sql_warehouse ? 1 : 0
   dataset_id = var.bq_dataset
   location   = var.bq_location
 
@@ -59,12 +62,14 @@ resource "google_project_iam_member" "storage_admin" {
 }
 
 resource "google_project_iam_member" "bq_data_editor" {
+  count   = var.enable_sql_warehouse ? 1 : 0
   project = var.project_id
   role    = "roles/bigquery.dataEditor"
   member  = "serviceAccount:${google_service_account.mlops.email}"
 }
 
 resource "google_project_iam_member" "bq_job_user" {
+  count   = var.enable_sql_warehouse ? 1 : 0
   project = var.project_id
   role    = "roles/bigquery.jobUser"
   member  = "serviceAccount:${google_service_account.mlops.email}"
@@ -355,6 +360,46 @@ resource "aws_ecs_task_definition" "training" {
     }
   ])
 }
+
+resource "aws_glue_catalog_database" "data" {
+  count = var.enable_sql_warehouse ? 1 : 0
+  name  = var.athena_database
+}
+
+resource "aws_athena_workgroup" "mlops" {
+  count = var.enable_sql_warehouse ? 1 : 0
+  name  = "${var.service_name}-athena"
+
+  configuration {
+    result_configuration {
+      output_location = "s3://${aws_s3_bucket.models.bucket}/athena-results/"
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "athena_sql" {
+  count = var.enable_sql_warehouse ? 1 : 0
+  name  = "${var.service_name}-athena-sql"
+  role  = aws_iam_role.runtime.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "glue:GetDatabase",
+          "glue:GetTable",
+          "glue:GetPartitions",
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+}
 {% elif with_azure %}provider "azurerm" {
   features {}
   subscription_id = var.subscription_id
@@ -545,5 +590,44 @@ resource "azurerm_container_app_job" "training" {
   }
 
   depends_on = [azurerm_role_assignment.acr_pull]
+}
+
+resource "azurerm_storage_account" "synapse" {
+  count                           = var.enable_sql_warehouse ? 1 : 0
+  name                            = var.synapse_storage_account_name
+  resource_group_name             = azurerm_resource_group.mlops.name
+  location                        = azurerm_resource_group.mlops.location
+  account_kind                    = "StorageV2"
+  account_tier                    = "Standard"
+  account_replication_type        = "LRS"
+  is_hns_enabled                  = true
+  allow_nested_items_to_be_public = false
+}
+
+resource "azurerm_storage_data_lake_gen2_filesystem" "synapse" {
+  count              = var.enable_sql_warehouse ? 1 : 0
+  name               = "synapse"
+  storage_account_id = azurerm_storage_account.synapse[0].id
+}
+
+resource "azurerm_synapse_workspace" "mlops" {
+  count                                = var.enable_sql_warehouse ? 1 : 0
+  name                                 = var.synapse_workspace_name
+  resource_group_name                  = azurerm_resource_group.mlops.name
+  location                             = azurerm_resource_group.mlops.location
+  storage_data_lake_gen2_filesystem_id = azurerm_storage_data_lake_gen2_filesystem.synapse[0].id
+  sql_administrator_login              = var.synapse_sql_admin_login
+  sql_administrator_login_password     = var.synapse_sql_admin_password
+
+  identity {
+    type = "SystemAssigned"
+  }
+}
+
+resource "azurerm_role_assignment" "synapse_blob_contributor" {
+  count                = var.enable_sql_warehouse ? 1 : 0
+  scope                = azurerm_storage_account.synapse[0].id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = azurerm_synapse_workspace.mlops[0].identity[0].principal_id
 }
 {% endif %}
