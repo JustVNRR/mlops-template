@@ -262,11 +262,12 @@ jobs:
         working-directory: ${{ runner.temp }}/minimal
         run: |
           for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
-                   make/artifact_registry.mk make/terraform.mk \
-                   make/monitoring.mk \
+                   make/artifact_registry.mk make/aws.mk make/ecr.mk make/apprunner.mk \
+                   make/terraform.mk make/monitoring.mk \
                    infra/terraform/main.tf \
                    scripts/setup_vm.sh \
                    tests/infrastructure/test_gcp_setup.py \
+                   tests/infrastructure/test_aws_setup.py \
                    tests/api/test_cloud_endpoints.py \
                    .github/workflows/deploy.yml \
                    prefect.yaml \
@@ -287,33 +288,33 @@ jobs:
 
           # A surviving import only shows up at runtime, on someone else's
           # machine: check for it here.
-          if grep -rn "google\.cloud\|import mlflow\|prefect\|\.monitoring" src/ tests/ ; then
+          if grep -rn "google\.cloud\|boto3\|import mlflow\|prefect\|\.monitoring" src/ tests/ ; then
             echo "❌ a source file still imports an optional package"
             exit 1
           fi
 
           for f in README.md .env.sample .gitignore .dockerignore .github ; do
-            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
+            if grep -rn -i "gcp\|bigquery\|gcloud\|apprunner\|s3_bucket\|ecr_repo\|boto3\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
               echo "❌ $f still mentions an optional building block"
               exit 1
             fi
           done
           echo "✅ no optional building block survived, and the container did"
 
-      # The Artifact Registry targets build and push an image, but they need a
-      # GCP project, so they live in a file of their own. This project has the
-      # container and not the cloud: it is where a wrong condition shows up.
-      - name: Check the GCP targets stayed out
+      # The Artifact Registry / ECR targets build and push an image, but they
+      # need a cloud account, so they live in files of their own. This project
+      # has the container and not the cloud: it is where a wrong condition shows up.
+      - name: Check the cloud targets stayed out
         working-directory: ${{ runner.temp }}/minimal
         run: |
           targets=$(make help | sed 's/\x1b\[[0-9;]*m//g')
           echo "$targets" | grep -q docker_build_local || { echo "❌ the local build target is missing"; exit 1; }
           echo "$targets" | grep -q test_api_docker   || { echo "❌ the container test target is missing"; exit 1; }
-          if echo "$targets" | grep -qE "artifact_registry|cloudrun" ; then
-            echo "❌ a GCP-only target survived in a project without GCP"
+          if echo "$targets" | grep -qE "artifact_registry|cloudrun|ecr_|apprunner_|ecs_train_run|s3_" ; then
+            echo "❌ a cloud-only target survived in a project without a cloud provider"
             exit 1
           fi
-          echo "✅ the container is there and the GCP targets are not"
+          echo "✅ the container is there and the cloud targets are not"
 
       - name: Install dependencies
         working-directory: ${{ runner.temp }}/minimal
@@ -353,7 +354,7 @@ jobs:
           curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.4/actionlint_1.7.4_linux_amd64.tar.gz \
             | sudo tar -xz -C /usr/local/bin actionlint
 
-      - name: Generate GCP and minimal projects
+      - name: Generate GCP, AWS and minimal projects
         run: |
           uvx copier copy --defaults \
             -d "project_name=$PROJECT_NAME" \
@@ -363,6 +364,15 @@ jobs:
             -d "license=$LICENSE" \
             -d "cloud_provider=gcp" \
             . "$RUNNER_TEMP/gcp"
+
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=aws" \
+            . "$RUNNER_TEMP/aws"
 
           uvx copier copy --defaults \
             -d "project_name=Minimal Project" \
@@ -381,9 +391,17 @@ jobs:
           terraform -chdir=infra/terraform init -backend=false
           terraform -chdir=infra/terraform validate
 
+      - name: Validate AWS Terraform configuration
+        working-directory: ${{ runner.temp }}/aws
+        run: |
+          terraform -chdir=infra/terraform fmt -check -recursive
+          terraform -chdir=infra/terraform init -backend=false
+          terraform -chdir=infra/terraform validate
+
       - name: Validate generated GitHub Actions workflows (actionlint)
         run: |
           actionlint "$RUNNER_TEMP/gcp/.github/workflows/"*.yml
+          actionlint "$RUNNER_TEMP/aws/.github/workflows/"*.yml
           actionlint "$RUNNER_TEMP/minimal/.github/workflows/"*.yml
 
   gcp_emulator:
@@ -476,6 +494,132 @@ jobs:
           curl -sS http://localhost:8000/model || true
           docker logs api-gcs-ci 2>&1 || true
           docker rm -f api-gcs-ci fake-gcs 2>/dev/null || true
+
+  aws_emulator:
+    name: AWS Emulator (Moto S3 SDK + Docker E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate AWS project
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=aws" \
+            . "$RUNNER_TEMP/aws"
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/aws
+        run: uv sync --all-extras
+
+      - name: Lint, typecheck and run unit tests (moto @mock_aws)
+        working-directory: ${{ runner.temp }}/aws
+        run: |
+          cp .env.sample .env
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src/
+          uv run pytest
+          rm -f .env
+
+      - name: Start Moto server and create S3 bucket
+        working-directory: ${{ runner.temp }}/aws
+        run: |
+          uvx --from 'moto[server]' moto_server -H 0.0.0.0 -p 5000 > /tmp/moto.log 2>&1 &
+          echo $! > /tmp/moto.pid
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:5000/moto-api/ > /dev/null 2>&1; then
+              echo "✅ Moto server ready after ${attempt} attempt(s)"
+              break
+            fi
+            sleep 1
+          done
+          uv run python -c "
+          import boto3
+          s3 = boto3.client(
+              's3',
+              region_name='eu-west-1',
+              endpoint_url='http://localhost:5000',
+              aws_access_key_id='testing',
+              aws_secret_access_key='testing',
+          )
+          s3.create_bucket(
+              Bucket='ci-test-bucket',
+              CreateBucketConfiguration={'LocationConstraint': 'eu-west-1'},
+          )
+          "
+
+      - name: Test real boto3 S3 roundtrip (train -> delete local -> evaluate/pred)
+        working-directory: ${{ runner.temp }}/aws
+        env:
+          MODEL_TARGET: s3
+          S3_BUCKET: ci-test-bucket
+          AWS_REGION: eu-west-1
+          AWS_ENDPOINT_URL: http://localhost:5000
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+        run: |
+          make run_preprocess
+          make run_train
+          uv run python -c "
+          import boto3
+          s3 = boto3.client('s3', region_name='eu-west-1', endpoint_url='http://localhost:5000')
+          keys = [o['Key'] for o in s3.list_objects_v2(Bucket='ci-test-bucket', Prefix='models/').get('Contents', [])]
+          assert any(k.endswith('.joblib') for k in keys), f'missing .joblib in {keys}'
+          assert any(k.endswith('.meta.json') for k in keys), f'missing .meta.json in {keys}'
+          "
+          rm -rf models/models
+          make run_evaluate
+          ls models/models/*.joblib
+          make run_pred
+
+      - name: Build serving image and test Docker startup loading model from S3
+        working-directory: ${{ runner.temp }}/aws
+        run: |
+          docker build --build-arg DOCKER_BASE_IMAGE=python:3.12-slim --tag api:aws-ci .
+          docker run -d --name api-aws-ci --network host \
+            -e PORT=8000 \
+            -e MODEL_TARGET=s3 \
+            -e S3_BUCKET=ci-test-bucket \
+            -e AWS_REGION=eu-west-1 \
+            -e AWS_ENDPOINT_URL=http://localhost:5000 \
+            -e AWS_ACCESS_KEY_ID=testing \
+            -e AWS_SECRET_ACCESS_KEY=testing \
+            api:aws-ci
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health/ready > /dev/null 2>&1; then
+              echo "✅ API ready with S3 model after ${attempt} attempt(s)"
+              break
+            fi
+            sleep 2
+          done
+
+          curl -fsS http://localhost:8000/health/ready
+          resp=$(curl -fsS -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"numeric_feature_1": 5.0, "numeric_feature_2": 2, "numeric_feature_3": 14, "categorical_feature_1": "a"}')
+          echo "$resp"
+          echo "$resp" | grep -q '"prediction"'
+          echo "$resp" | grep -q '"model_version"'
+
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          curl -sS http://localhost:8000/model || true
+          docker logs api-aws-ci 2>&1 || true
+          docker rm -f api-aws-ci 2>/dev/null || true
+          if [ -f /tmp/moto.pid ]; then kill "$(cat /tmp/moto.pid)" 2>/dev/null || true; fi
+          cat /tmp/moto.log || true
 
   # The answers are free text, and they land in files that have a syntax of
   # their own: a `"` in a project name used to produce an unreadable

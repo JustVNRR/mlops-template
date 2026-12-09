@@ -1,12 +1,14 @@
 import json
 import os
 
-import joblib
+{% if with_aws %}import boto3
+{% endif %}import joblib
 {% if with_mlflow %}import mlflow
 {% endif %}import numpy as np
 {% if with_mlflow %}import pandas as pd
 {% endif %}import pytest
-{% if with_mlflow %}from sklearn.linear_model import LinearRegression
+{% if with_aws %}from moto import mock_aws
+{% endif %}{% if with_mlflow %}from sklearn.linear_model import LinearRegression
 {% endif %}
 from {{ package_name }}.ml_logic import registry
 
@@ -217,6 +219,47 @@ def test_gcs_save_and_load_roundtrip(local_registry, monkeypatch):
 
     loaded = registry.load_model()
     assert loaded == {"weights": [4, 5, 6]}
+{% endif %}{% if with_aws %}
+
+# ==============================================================================
+# S3 TARGET
+# ==============================================================================
+
+
+def test_s3_save_model_requires_bucket_name(local_registry, monkeypatch):
+    """Config must be validated BEFORE writing anything locally."""
+    monkeypatch.setattr(registry, "MODEL_TARGET", "s3")
+    monkeypatch.setattr(registry, "S3_BUCKET", None)
+
+    with pytest.raises(ValueError, match="S3_BUCKET"):
+        registry.save_model({"weights": [1]})
+
+    assert not (local_registry / "models").exists()
+
+
+@mock_aws
+def test_s3_save_and_load_roundtrip(local_registry, monkeypatch):
+    bucket = "unit-test-mlops-bucket"
+    region = "eu-west-1"
+    monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+    monkeypatch.setattr(registry, "AWS_ENDPOINT_URL", None)
+    monkeypatch.setattr(registry, "AWS_REGION", region)
+    monkeypatch.setattr(registry, "S3_BUCKET", bucket)
+    monkeypatch.setattr(registry, "MODEL_TARGET", "s3")
+
+    s3 = boto3.client("s3", region_name=region)
+    s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": region})
+
+    registry.save_model({"weights": [7, 8, 9]})
+    keys = [obj["Key"] for obj in s3.list_objects_v2(Bucket=bucket, Prefix="models/").get("Contents", [])]
+    assert any(key.endswith(".joblib") for key in keys)
+    assert any(key.endswith(".meta.json") for key in keys)
+
+    for path in (local_registry / "models").glob("*"):
+        path.unlink()
+
+    loaded = registry.load_model()
+    assert loaded == {"weights": [7, 8, 9]}
 {% endif %}{% if with_mlflow %}
 
 # ==============================================================================

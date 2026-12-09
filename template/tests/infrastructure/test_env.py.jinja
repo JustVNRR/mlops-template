@@ -31,7 +31,7 @@ def test_critical_env_variables_are_set():
     load_dotenv(ENV_PATH)
 
     # Add here any variable your project absolutely requires.
-    critical_vars = [{% if with_gcp %}"GCP_PROJECT", "GCP_REGION", "BUCKET_NAME"{% endif %}]
+    critical_vars = [{% if with_gcp %}"GCP_PROJECT", "GCP_REGION", "BUCKET_NAME"{% elif with_aws %}"AWS_REGION", "S3_BUCKET"{% endif %}]
     if not critical_vars:
         # Nothing to assert: asserting over an empty list would pass while
         # checking nothing, and a test that cannot fail is worse than none.

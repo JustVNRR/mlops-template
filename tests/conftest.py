@@ -22,7 +22,7 @@ BASE_ANSWERS = {
 PACKAGE = BASE_ANSWERS["package_name"]
 
 # Target cloud choices and optional building blocks. The container is in every project.
-CLOUD_PROVIDERS = ["none", "gcp"]
+CLOUD_PROVIDERS = ["none", "gcp", "aws"]
 MODULES = ["mlflow", "prefect", "monitoring"]
 
 

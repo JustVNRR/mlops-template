@@ -1,7 +1,9 @@
 import hashlib
-from pathlib import Path
+{% if with_aws %}import os
+{% endif %}from pathlib import Path
 
-import pandas as pd
+{% if with_aws %}import boto3
+{% endif %}import pandas as pd
 {% if with_gcp %}from google.cloud import bigquery
 {% endif %}from loguru import logger
 
@@ -9,12 +11,16 @@ from {{ package_name }}.ml_logic.demo_data import generate_demo_data
 from {{ package_name }}.ml_logic.schema import validate_processed_data
 from {{ package_name }}.params import (
     ALL_FEATURES,
-{% if with_gcp %}    BQ_DATASET,
+{% if with_aws %}    AWS_ENDPOINT_URL,
+    AWS_REGION,
+{% endif %}{% if with_gcp %}    BQ_DATASET,
 {% endif %}    DATA_SOURCE,
     DTYPES_RAW,
 {% if with_gcp %}    GCP_PROJECT,
 {% endif %}    LOCAL_DATA_PATH,
-    TARGET_COLUMN,
+{% if with_aws %}    S3_BUCKET,
+    S3_DATA_KEY,
+{% endif %}    TARGET_COLUMN,
 )
 
 # Clean dataset produced by `preprocess()` and consumed by `train()`.
@@ -32,6 +38,7 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
 
     - "demo"     : synthetic dataset, no network access (default)
 {% if with_gcp %}    - "bigquery" : query against the project's raw table
+{% endif %}{% if with_aws %}    - "s3"       : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
 {% endif %}    """
     if DATA_SOURCE == "demo":
         logger.info("Generating the demonstration dataset...")
@@ -125,6 +132,49 @@ def load_data_to_bq(
     job.result()  # wait for the job to complete
 
     logger.info(f"Data saved to bigquery, with shape {data.shape}")
+{% endif %}{% if with_aws %}
+    if not S3_BUCKET or not S3_DATA_KEY:
+        raise ValueError(
+            "❌ DATA_SOURCE='s3' requires S3_BUCKET and S3_DATA_KEY in your .env.\n"
+            "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+        )
+
+    cache_path = LOCAL_DATA_PATH / "raw" / Path(S3_DATA_KEY).name
+    return get_data_from_s3_with_cache(S3_BUCKET, S3_DATA_KEY, cache_path)
+
+
+def _s3_client():
+    """Return an S3 client, honoring AWS_ENDPOINT_URL when set (e.g. Moto/LocalStack)."""
+    endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
+    return boto3.client("s3", region_name=AWS_REGION, endpoint_url=endpoint_url)
+
+
+def get_data_from_s3_with_cache(bucket: str, key: str, cache_path: Path) -> pd.DataFrame:
+    """Download an object (.parquet or .csv) from S3, using `cache_path` when present."""
+    if cache_path.is_file():
+        logger.info(f"Load data from local cache: {cache_path}")
+    else:
+        logger.info(f"Download s3://{bucket}/{key}...")
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        _s3_client().download_file(bucket, key, str(cache_path))
+
+    df = pd.read_parquet(cache_path) if cache_path.suffix == ".parquet" else pd.read_csv(cache_path)
+    logger.info(f"Data loaded, with shape {df.shape}")
+    return df
+
+
+def upload_data_to_s3(data: pd.DataFrame, bucket: str, key: str) -> None:
+    """Persist a DataFrame as Parquet or CSV (by key suffix) and upload it to S3."""
+    assert isinstance(data, pd.DataFrame)
+    local_tmp = LOCAL_DATA_PATH / "raw" / Path(key).name
+    local_tmp.parent.mkdir(parents=True, exist_ok=True)
+    if local_tmp.suffix == ".parquet":
+        data.to_parquet(local_tmp, index=False)
+    else:
+        data.to_csv(local_tmp, index=False)
+
+    _s3_client().upload_file(str(local_tmp), bucket, key)
+    logger.info(f"Data uploaded to s3://{bucket}/{key} (shape {data.shape})")
 {% endif %}
 
 # ==============================================================================

@@ -1,4 +1,4 @@
-variable "project_id" {
+{% if with_gcp %}variable "project_id" {
   description = "GCP project ID"
   type        = string
 }
@@ -48,3 +48,43 @@ variable "cloudrun_memory" {
   type        = string
   default     = "512Mi"
 }
+{% elif with_aws %}variable "region" {
+  description = "AWS region for S3, ECR, App Runner, and ECS"
+  type        = string
+  default     = "eu-west-1"
+}
+
+variable "bucket_name" {
+  description = "Globally unique S3 bucket name for models and data"
+  type        = string
+}
+
+variable "ecr_repo" {
+  description = "Amazon ECR repository name"
+  type        = string
+  default     = "{{ package_name | replace('_', '-') }}"
+}
+
+variable "service_name" {
+  description = "App Runner service name (also used as prefix for ECS training resources)"
+  type        = string
+  default     = "{{ package_name | replace('_', '-') }}-api"
+}
+
+variable "image_uri" {
+  description = "ECR container image URI (pinned by git SHA or digest)"
+  type        = string
+}
+
+variable "apprunner_cpu" {
+  description = "CPU allocation for the App Runner serving instance (in vCPU units: 1024 = 1 vCPU)"
+  type        = string
+  default     = "1024"
+}
+
+variable "apprunner_memory" {
+  description = "Memory allocation for the App Runner serving instance (in MB)"
+  type        = string
+  default     = "2048"
+}
+{% endif %}

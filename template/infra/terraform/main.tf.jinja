@@ -1,4 +1,4 @@
-provider "google" {
+{% if with_gcp %}provider "google" {
   project = var.project_id
   region  = var.region
 }
@@ -153,3 +153,206 @@ resource "google_cloud_run_v2_job" "training" {
 
   depends_on = [google_project_service.enabled]
 }
+{% elif with_aws %}provider "aws" {
+  region = var.region
+}
+
+resource "aws_s3_bucket" "models" {
+  bucket = var.bucket_name
+}
+
+resource "aws_s3_bucket_versioning" "models" {
+  bucket = aws_s3_bucket.models.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "models" {
+  bucket                  = aws_s3_bucket.models.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_ecr_repository" "docker" {
+  name                 = var.ecr_repo
+  image_tag_mutability = "MUTABLE"
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+}
+
+resource "aws_iam_role" "apprunner_ecr_access" {
+  name = "${var.service_name}-ecr-access"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "build.apprunner.amazonaws.com"
+        }
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "apprunner_ecr" {
+  role       = aws_iam_role.apprunner_ecr_access.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess"
+}
+
+resource "aws_iam_role" "runtime" {
+  name = "${var.service_name}-runtime"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = [
+            "tasks.apprunner.amazonaws.com",
+            "ecs-tasks.amazonaws.com",
+          ]
+        }
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "s3_models" {
+  name = "${var.service_name}-s3-models"
+  role = aws_iam_role.runtime.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:ListBucket",
+        ]
+        Resource = [
+          aws_s3_bucket.models.arn,
+          "${aws_s3_bucket.models.arn}/*",
+        ]
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role" "ecs_execution" {
+  name = "${var.service_name}-ecs-exec"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Principal = {
+          Service = "ecs-tasks.amazonaws.com"
+        }
+        Action = "sts:AssumeRole"
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ecs_execution" {
+  role       = aws_iam_role.ecs_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_apprunner_service" "api" {
+  service_name = var.service_name
+
+  source_configuration {
+    authentication_configuration {
+      access_role_arn = aws_iam_role.apprunner_ecr_access.arn
+    }
+
+    auto_deployments_enabled = false
+
+    image_repository {
+      image_identifier      = var.image_uri
+      image_repository_type = "ECR"
+
+      image_configuration {
+        port = "8000"
+
+        runtime_environment_variables = {
+          AWS_REGION   = var.region
+          LOG_FORMAT   = "json"
+          MODEL_TARGET = "s3"
+          S3_BUCKET    = aws_s3_bucket.models.bucket
+        }
+      }
+    }
+  }
+
+  instance_configuration {
+    cpu               = var.apprunner_cpu
+    memory            = var.apprunner_memory
+    instance_role_arn = aws_iam_role.runtime.arn
+  }
+
+  health_check_configuration {
+    protocol = "HTTP"
+    path     = "/health/live"
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.apprunner_ecr]
+}
+
+resource "aws_ecs_cluster" "training" {
+  name = "${var.service_name}-cluster"
+}
+
+resource "aws_cloudwatch_log_group" "training" {
+  name              = "/ecs/${var.service_name}-train"
+  retention_in_days = 14
+}
+
+resource "aws_ecs_task_definition" "training" {
+  family                   = "${var.service_name}-train"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = "512"
+  memory                   = "1024"
+  execution_role_arn       = aws_iam_role.ecs_execution.arn
+  task_role_arn            = aws_iam_role.runtime.arn
+
+  container_definitions = jsonencode([
+    {
+      name             = "train"
+      image            = var.image_uri
+      essential        = true
+      command          = ["python", "-m", "{{ package_name }}.interface.main"]
+      environment      = [
+        { name = "AWS_REGION", value = var.region },
+        { name = "LOG_FORMAT", value = "json" },
+        { name = "MODEL_TARGET", value = "s3" },
+        { name = "S3_BUCKET", value = aws_s3_bucket.models.bucket },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.training.name
+          "awslogs-region"        = var.region
+          "awslogs-stream-prefix" = "train"
+        }
+      }
+    }
+  ])
+}
+{% endif %}

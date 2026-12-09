@@ -137,6 +137,8 @@ cloud_provider:
   choices:
     Google Cloud Platform (GCP):
       value: gcp
+    Amazon Web Services (S3, ECR, App Runner, ECS Fargate, Terraform):
+      value: aws
     None (local + Docker only):
       value: none
   default: gcp

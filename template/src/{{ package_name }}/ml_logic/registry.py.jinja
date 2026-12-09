@@ -2,7 +2,7 @@
 {% endif %}import hashlib
 {% if with_mlflow %}import inspect
 {% endif %}import json
-{% if with_gcp %}import os
+{% if with_cloud %}import os
 {% endif %}import platform
 import subprocess
 import time
@@ -10,12 +10,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import joblib
+{% if with_aws %}import boto3
+{% endif %}import joblib
 {% if with_mlflow %}import mlflow
 import mlflow.sklearn
 {% endif %}import numpy as np
 import sklearn
-{% if with_gcp %}from google.auth.credentials import AnonymousCredentials
+{% if with_aws %}from botocore.exceptions import ClientError
+{% endif %}{% if with_gcp %}from google.auth.credentials import AnonymousCredentials
 from google.cloud import storage
 {% endif %}from loguru import logger
 {% if with_mlflow %}from mlflow.exceptions import MlflowException
@@ -23,14 +25,17 @@ from mlflow.models import infer_signature
 from mlflow.tracking import MlflowClient
 {% endif %}
 from {{ package_name }}.params import (
-{% if with_gcp %}    BUCKET_NAME,
+{% if with_aws %}    AWS_ENDPOINT_URL,
+    AWS_REGION,
+{% endif %}{% if with_gcp %}    BUCKET_NAME,
     GCP_PROJECT,
 {% endif %}    LOCAL_REGISTRY_PATH,
 {% if with_mlflow %}    MLFLOW_EXPERIMENT,
     MLFLOW_MODEL_NAME,
     MLFLOW_TRACKING_URI,
 {% endif %}    MODEL_TARGET,
-)
+{% if with_aws %}    S3_BUCKET,
+{% endif %})
 
 # ==============================================================================
 # 🗂️ LOCAL REGISTRY LAYOUT
@@ -178,6 +183,11 @@ def _validate_target_config() -> None:
             "❌ MODEL_TARGET='gcs' requires BUCKET_NAME in your .env.\n"
             "   → Set BUCKET_NAME, or set MODEL_TARGET=local in your .env."
         )
+{% endif %}{% if with_aws %}    if MODEL_TARGET == "s3" and not S3_BUCKET:
+        raise ValueError(
+            "❌ MODEL_TARGET='s3' requires S3_BUCKET in your .env.\n"
+            "   → Set S3_BUCKET, or set MODEL_TARGET=local in your .env."
+        )
 {% endif %}{% if with_mlflow %}    if MODEL_TARGET == "mlflow" and (not MLFLOW_TRACKING_URI or not MLFLOW_MODEL_NAME):
         raise ValueError(
             "❌ MODEL_TARGET='mlflow' requires MLFLOW_TRACKING_URI and MLFLOW_MODEL_NAME in your .env.\n"
@@ -190,6 +200,12 @@ def _validate_target_config() -> None:
     if os.environ.get("STORAGE_EMULATOR_HOST"):
         return storage.Client(project=GCP_PROJECT or "emulator-project", credentials=AnonymousCredentials())
     return storage.Client(project=GCP_PROJECT)
+
+
+{% endif %}{% if with_aws %}def _s3_client():
+    """Return an S3 client, honoring AWS_ENDPOINT_URL when targeting a local emulator."""
+    endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
+    return boto3.client("s3", region_name=AWS_REGION, endpoint_url=endpoint_url)
 
 
 {% endif %}# ==============================================================================
@@ -229,9 +245,10 @@ def save_model(
     input_example: Any | None = None,
 ) -> None:
     """
-    Persist trained model locally (joblib + SHA-256 provenance manifest){% if with_gcp or with_mlflow %},
+    Persist trained model locally (joblib + SHA-256 provenance manifest){% if with_cloud or with_mlflow %},
     and push it to the configured remote registry{% endif %}.
 {% if with_gcp %}    - if MODEL_TARGET='gcs', also upload model + manifest to GCS
+{% endif %}{% if with_aws %}    - if MODEL_TARGET='s3', also upload model + manifest to S3
 {% endif %}{% if with_mlflow %}    - if MODEL_TARGET='mlflow', also register the model in MLflow
 {% endif %}    """
     # Validate target configuration BEFORE writing anything locally so a missing
@@ -258,6 +275,15 @@ def save_model(
             blob.upload_from_filename(str(artifact_path))
 
         logger.info(f"Model uploaded to gs://{BUCKET_NAME}/models/{model_path.name}")
+{% endif %}{% if with_aws %}
+    if MODEL_TARGET == "s3":
+        assert S3_BUCKET is not None
+        client = _s3_client()
+
+        for artifact_path in (model_path, meta_path):
+            client.upload_file(str(artifact_path), S3_BUCKET, f"models/{artifact_path.name}")
+
+        logger.info(f"Model uploaded to s3://{S3_BUCKET}/models/{model_path.name}")
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         assert MLFLOW_TRACKING_URI is not None
@@ -390,6 +416,7 @@ def load_model(stage: str = DEFAULT_ALIAS) -> Any | None:
     Return a saved model:
     - locally the most recent `.joblib` (by modification time), verified by SHA-256
 {% if with_gcp %}    - or from GCS (most recent `.joblib`) if MODEL_TARGET == 'gcs'
+{% endif %}{% if with_aws %}    - or from S3 (most recent `.joblib`) if MODEL_TARGET == 's3'
 {% endif %}{% if with_mlflow %}    - or from MLflow, by alias, if MODEL_TARGET == 'mlflow'
 
     `stage` is a legacy parameter name: it designates the MLflow ALIAS (see
@@ -431,6 +458,36 @@ def load_model(stage: str = DEFAULT_ALIAS) -> Any | None:
         _verify_checksum(local_path)
         logger.info(f"Loading GCS model: {local_path.name}")
         return joblib.load(local_path)
+{% endif %}{% if with_aws %}
+    if MODEL_TARGET == "s3":
+        _validate_target_config()
+        assert S3_BUCKET is not None
+        logger.info(f"Load latest model from S3 bucket '{S3_BUCKET}'...")
+
+        client = _s3_client()
+        response = client.list_objects_v2(Bucket=S3_BUCKET, Prefix="models/")
+        objects = [obj for obj in response.get("Contents", []) if obj["Key"].endswith(".joblib")]
+        if not objects:
+            logger.warning(f"No model found in s3://{S3_BUCKET}/models/")
+            return None
+
+        latest_obj = max(objects, key=lambda obj: obj.get("LastModified") or datetime.min.replace(tzinfo=UTC))
+        key = latest_obj["Key"]
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        local_path = MODELS_DIR / Path(key).name
+        client.download_file(S3_BUCKET, key, str(local_path))
+
+        meta_key = f"models/{_metadata_path(local_path).name}"
+        try:
+            client.download_file(S3_BUCKET, meta_key, str(_metadata_path(local_path)))
+        except ClientError as exc:
+            error_code = exc.response.get("Error", {}).get("Code", "")
+            if error_code not in {"404", "NoSuchKey"}:
+                raise
+
+        _verify_checksum(local_path)
+        logger.info(f"Loading S3 model: {local_path.name}")
+        return joblib.load(local_path)
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         _validate_target_config()
@@ -470,6 +527,14 @@ def load_model_metadata(stage: str = DEFAULT_ALIAS) -> dict | None:
             if meta_path.is_file():
                 return json.loads(meta_path.read_text(encoding="utf-8"))
         return {"source": "gcs", "bucket": BUCKET_NAME}
+{% endif %}{% if with_aws %}
+    if MODEL_TARGET == "s3":
+        model_path = _latest_file(MODELS_DIR, pattern="*.joblib")
+        if model_path is not None:
+            meta_path = _metadata_path(model_path)
+            if meta_path.is_file():
+                return json.loads(meta_path.read_text(encoding="utf-8"))
+        return {"source": "s3", "bucket": S3_BUCKET}
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         if not MLFLOW_TRACKING_URI or not MLFLOW_MODEL_NAME:

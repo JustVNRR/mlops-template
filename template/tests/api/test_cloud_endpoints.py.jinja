@@ -27,8 +27,9 @@ def service_url() -> str:
     if not SERVICE_URL:
         pytest.fail(
             "❌ SERVICE_URL is empty: cannot reach the deployed API.\n"
-            "   → Get the URL with `make cloudrun_url`, then set SERVICE_URL in your .env."
-        )
+{% if with_gcp %}            "   → Get the URL with `make cloudrun_url`, then set SERVICE_URL in your .env."
+{% elif with_aws %}            "   → Get the URL with `make apprunner_url`, then set SERVICE_URL in your .env."
+{% endif %}        )
 
     return SERVICE_URL
 

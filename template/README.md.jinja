@@ -1,7 +1,7 @@
 # 🚀 {{ project_name }}
 
 A Machine Learning project: training{% if with_mlflow %}, experiment tracking{% endif %} and a serving
-API{% if with_gcp %}, with Google Cloud deployment paths{% endif %} — driven by a Makefile,
+API{% if with_gcp %}, with Google Cloud deployment paths{% elif with_aws %}, with AWS deployment paths{% endif %} — driven by a Makefile,
 checked by a CI, and **runnable straight away, with no cloud account**.
 
 Generated from the
@@ -18,6 +18,7 @@ Generated from the
 | **Docker** | Step 2 of the API tests, and the image build | [Docker Desktop](https://www.docker.com/products/docker-desktop/) |
 | **git** | Obviously | — |
 {% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `vm.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
+{% elif with_aws %}| **AWS CLI v2** | Everything under `make/aws.mk`, `ecr.mk`, `apprunner.mk` | [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
 {% endif %}
 
 > **On Windows: use WSL2.** This project is *nix-first (make, bash, sed, Ubuntu
@@ -76,11 +77,11 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 │           ├── data.py        #     loading, cleaning, Parquet persistence, split & hash
 │           ├── preprocessor.py#    scikit-learn transformations
 │           ├── model.py       #     build / train / evaluate
-│           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_mlflow %}, MLflow{% endif %})
+│           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_aws %}, S3{% endif %}{% if with_mlflow %}, MLflow{% endif %})
 │           └── encoders.py    #     a place for your custom encoders
 ├── make/                      # Makefile targets, grouped by domain
 ├── tests/
-│   ├── api/                   #   the validation tiers (local{% if with_gcp %}, cloud{% endif %}, docker)
+│   ├── api/                   #   the validation tiers (local{% if with_cloud %}, cloud{% endif %}, docker)
 {% if with_prefect %}│   ├── interface/             #   orchestration workflow tests
 {% endif %}{% if with_monitoring %}│   ├── monitoring/            #   data drift tests
 {% endif %}│   ├── ml_logic/              #   unit tests of the pipeline
@@ -89,11 +90,12 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 ├── models/                    # local registry (git-ignored)
 {% if with_gcp %}├── infra/terraform/           # declarative GCP IaC (API, Bucket, BQ, Cloud Run Service & Job)
 ├── scripts/                   # VM provisioning
+{% elif with_aws %}├── infra/terraform/           # declarative AWS IaC (S3, ECR, IAM, App Runner Service & ECS Task)
 {% endif %}{% if with_prefect %}├── prefect.yaml               # scheduled Prefect 3 deployment manifest
 {% endif %}├── .pre-commit-config.yaml    # local git hooks (ruff + hygiene checks)
 ├── Dockerfile                 # lean serving API image (excludes training extras)
 ├── docker-compose.yml         # local container, hot-reloaded
-├── .github/workflows/       # CI: lint, tests, Docker build{% if with_gcp %} + CD deploy{% endif %}
+├── .github/workflows/       # CI: lint, tests, Docker build{% if with_cloud %} + CD deploy{% endif %}
 ├── pyproject.toml             # dependencies (serving + [training]), ruff, pytest
 └── uv.lock                    # locked versions (generated, committed)
 ```
@@ -109,15 +111,16 @@ commented contract). The variables that matter at startup:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
-| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% endif %} |
+| `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% elif with_aws %} or `s3`{% endif %} |
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
 {% if with_prefect %}| `MAE_THRESHOLD` | `config/train.yaml` (`3.0`) | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
-| `LOG_FORMAT` | `console` | `console` (human-readable) or `json` (structured for Cloud Run) |
+| `LOG_FORMAT` | `console` | `console` (human-readable) or `json` (structured logs for containers) |
 | `PREDICTION_LOG_ENABLED` | `true` | Record inference requests to `data/predictions/predictions.jsonl` |
 | `MODEL_RELOAD_TOKEN` | — | Token required in `X-Admin-Token` to enable `PUT /model` |
 {% if with_gcp %}| `GCP_*`, `BUCKET_NAME` | — | Only needed for the cloud |
+{% elif with_aws %}| `AWS_*`, `S3_BUCKET`, `ECR_REPO` | — | Only needed for AWS |
 {% endif %}
 
 **The defaults are enough to run everything locally.** No variable is mandatory
@@ -216,7 +219,7 @@ make test_api_local
 make docker_build_local
 make docker_run_local
 make test_api_docker
-{% if with_gcp %}
+{% if with_cloud %}
 # In production: the actually deployed URL
 make test_api_cloud
 {% endif %}```
@@ -284,6 +287,34 @@ make artifact_registry_push     # to Artifact Registry
 make cloudrun_deploy            # to Cloud Run
 make cloudrun_url               # fetch the URL for SERVICE_URL
 ```
+{% elif with_aws %}## ☁️ AWS deployment
+
+### Declarative infrastructure (Terraform / OpenTofu)
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+make tf_init        # initialize Terraform AWS provider
+make tf_plan        # preview resources (S3, ECR, IAM, App Runner Service & ECS Task)
+make tf_apply       # provision the stack
+make ecs_train_run  # execute the containerized training task on ECS Fargate
+```
+
+### Storage and container registry
+
+```bash
+make s3_create_bucket   # one-off: S3 bucket for raw data and models
+make ecr_create         # one-off: Amazon ECR repository
+make ecr_auth           # authenticate local Docker to ECR
+make ecr_build          # build linux/amd64 image
+make ecr_push           # push image to ECR
+```
+
+### Serving API
+
+```bash
+make apprunner_deploy   # update App Runner service with :prod image
+make apprunner_url      # fetch the HTTPS URL for SERVICE_URL
+```
 {% endif %}
 ---
 
@@ -297,6 +328,7 @@ make cloudrun_url               # fetch the URL for SERVICE_URL
 | `ci.yml` | **Tests** | The tests (including ML behavioral & latency checks), with no secrets (the `.env` is recreated from `.env.sample`) |
 | `docker.yml` | **Docker** | The image builds, Trivy scans for CRITICAL CVEs, **and** the API actually answers inside the container |
 {% if with_gcp %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via WIF, deploys to Cloud Run and runs smoke tests |
+{% elif with_aws %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via OIDC, updates App Runner and runs smoke tests |
 {% endif %}
 
 The Docker workflow is the only place where the `Dockerfile` is validated
@@ -313,6 +345,8 @@ locally.
 | `503 No model available` | Expected before the first training run: `make run_train` |
 {% if with_gcp %}| `SERVICE_URL is not set` | Fetch the URL with `make cloudrun_url`, then set `SERVICE_URL` |
 | The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once the cloud access is configured |
+{% elif with_aws %}| `SERVICE_URL is not set` | Fetch the URL with `make apprunner_url`, then set `SERVICE_URL` |
+| The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once AWS access is configured |
 {% endif %}
 | `uv sync --frozen` fails | `uv.lock` no longer matches `pyproject.toml`: `uv lock` |
 | Every file shows as modified | CRLF/LF line endings. `.gitattributes` normalises them: `git add --renormalize .` |
@@ -352,7 +386,7 @@ it is a **renaming plus a data source**, not a rewrite.
    delete the module once real data flows. Together with the schema block above,
    it is one of the only two places that know a domain.
 3. **`ml_logic/data.py`** — {% if with_gcp %}complete the TODO in
-   `get_raw_data()` (the BigQuery query), and replace{% else %}replace{% endif %}
+   `get_raw_data()` (the BigQuery query), and replace{% elif with_aws %}set `DATA_SOURCE=s3` with `S3_BUCKET` and `S3_DATA_KEY` in `.env`, and replace{% else %}replace{% endif %}
    the placeholder outlier rule of `clean_data()` with rules that match your
    data.
 4. **`ml_logic/preprocessor.py`** — adapt the transformations to your columns.
@@ -362,8 +396,8 @@ it is a **renaming plus a data source**, not a rewrite.
 6. **`ml_logic/schema.py` & `api/schemas.py`** — update `FEATURE_BOUNDS` and
    Pandera schemas in `ml_logic/schema.py`, then align `ModelFeatures` fields in
    `api/schemas.py`. Both share `FEATURE_BOUNDS` as their single source of truth.
-7. **`ml_logic/registry.py`** — {% if with_mlflow or with_gcp %}switch `MODEL_TARGET` to
-   {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow %}`mlflow`{% else %}`gcs`{% endif %} in `.env` once your
+7. **`ml_logic/registry.py`** — {% if with_mlflow or with_cloud %}switch `MODEL_TARGET` to
+   {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow and with_aws %}`mlflow` or `s3`{% elif with_mlflow %}`mlflow`{% elif with_gcp %}`gcs`{% else %}`s3`{% endif %} in `.env` once your
    remote registry is configured.{% else %}extend the local registry with the tracking service of your
    choice.{% endif %}
 8. **Swagger documentation** — the API title and description live in

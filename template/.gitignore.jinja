@@ -87,7 +87,7 @@ mlflow.db-*
 {% endif %}
 {% if with_prefect %}# Local artefacts created by Prefect.
 .prefect/
-{% endif %}{% if with_gcp %}# Terraform local state and cache.
+{% endif %}{% if with_cloud %}# Terraform local state and cache.
 .terraform/
 *.tfstate
 *.tfstate.*

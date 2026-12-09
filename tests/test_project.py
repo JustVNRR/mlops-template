@@ -40,7 +40,19 @@ ALWAYS_THERE = [
     ".github/workflows/docker.yml",
 ]
 
-# What each cloud provider adds.
+# Files shared by every cloud provider (`cloud_provider != "none"`).
+SHARED_CLOUD_FILES = [
+    "make/terraform.mk",
+    "infra/terraform/versions.tf",
+    "infra/terraform/variables.tf",
+    "infra/terraform/main.tf",
+    "infra/terraform/outputs.tf",
+    "infra/terraform/terraform.tfvars.example",
+    "tests/api/test_cloud_endpoints.py",
+    ".github/workflows/deploy.yml",
+]
+
+# Files exclusive to each cloud provider.
 FILES_PER_PROVIDER = {
     "gcp": [
         "make/gcp.mk",
@@ -48,16 +60,14 @@ FILES_PER_PROVIDER = {
         "make/vm.mk",
         "make/cloudrun.mk",
         "make/artifact_registry.mk",
-        "make/terraform.mk",
-        "infra/terraform/versions.tf",
-        "infra/terraform/variables.tf",
-        "infra/terraform/main.tf",
-        "infra/terraform/outputs.tf",
-        "infra/terraform/terraform.tfvars.example",
         "scripts/setup_vm.sh",
         "tests/infrastructure/test_gcp_setup.py",
-        "tests/api/test_cloud_endpoints.py",
-        ".github/workflows/deploy.yml",
+    ],
+    "aws": [
+        "make/aws.mk",
+        "make/ecr.mk",
+        "make/apprunner.mk",
+        "tests/infrastructure/test_aws_setup.py",
     ],
 }
 
@@ -87,6 +97,15 @@ GCP_ONLY_TARGETS = [
     "artifact_registry_auth",
     "artifact_registry_build",
     "artifact_registry_push",
+]
+
+AWS_ONLY_TARGETS = [
+    "ecr_create",
+    "ecr_auth",
+    "ecr_build",
+    "ecr_push",
+    "apprunner_deploy",
+    "ecs_train_run",
 ]
 
 # What a file copied without being rendered keeps: a Jinja substitution
@@ -124,6 +143,13 @@ def test_each_building_block_brings_exactly_its_files(generate, cloud_provider, 
 
     for path in ALWAYS_THERE:
         assert (project / path).exists(), f"{path} belongs to every project"
+
+    for path in SHARED_CLOUD_FILES:
+        exists = (project / path).exists()
+        if cloud_provider != "none":
+            assert exists, f"{path} is missing from a project built with cloud_provider={cloud_provider}"
+        else:
+            assert not exists, f"{path} survived in a project built with cloud_provider=none"
 
     for provider, files in FILES_PER_PROVIDER.items():
         for path in files:
@@ -181,12 +207,12 @@ def test_mlflow_rewrites_content_instead_of_adding_files(generate):
 def test_the_container_file_knows_nothing_about_the_cloud(generate):
     # The container is in every project, so a cloud target left in its file
     # would land in a project without a cloud account. That is the rule the
-    # split into `artifact_registry.mk` exists to hold.
-    for cloud_provider in ("none", "gcp"):
+    # split into `artifact_registry.mk` and `ecr.mk` exists to hold.
+    for cloud_provider in CLOUD_PROVIDERS:
         docker_make = (generate(cloud_provider=cloud_provider, modules=[]) / "make/docker.mk").read_text()
 
         assert "docker_build_local" in docker_make
-        for target in GCP_ONLY_TARGETS:
+        for target in GCP_ONLY_TARGETS + AWS_ONLY_TARGETS:
             assert target not in docker_make, f"{target} does not belong to the container file"
 
 
@@ -197,13 +223,29 @@ def test_the_gcp_targets_live_in_their_own_file(generate):
         assert target in registry_make, f"{target} is missing from artifact_registry.mk"
 
 
+def test_the_aws_targets_live_in_their_own_files(generate):
+    defined = defined_targets(generate(cloud_provider="aws", modules=[]))
+
+    for target in AWS_ONLY_TARGETS:
+        assert target in defined, f"{target} is missing from the AWS makefiles"
+
+
 def test_no_gcp_target_survives_without_gcp(generate):
     # The `reduced` CI job greps `make help` for the same thing; this version
     # reads the files, so it can name what it found.
-    defined = defined_targets(generate(cloud_provider="none", modules=[]))
-    survivors = sorted(target for target in GCP_ONLY_TARGETS if target in defined)
+    for cloud_provider in ("none", "aws"):
+        defined = defined_targets(generate(cloud_provider=cloud_provider, modules=[]))
+        survivors = sorted(target for target in GCP_ONLY_TARGETS if target in defined)
 
-    assert not survivors, f"these need a GCP project and survived: {survivors}"
+        assert not survivors, f"these need a GCP project and survived in {cloud_provider}: {survivors}"
+
+
+def test_no_aws_target_survives_without_aws(generate):
+    for cloud_provider in ("none", "gcp"):
+        defined = defined_targets(generate(cloud_provider=cloud_provider, modules=[]))
+        survivors = sorted(target for target in AWS_ONLY_TARGETS if target in defined)
+
+        assert not survivors, f"these need an AWS account and survived in {cloud_provider}: {survivors}"
 
 
 def test_the_readme_only_names_targets_the_project_has(generate):
@@ -212,22 +254,26 @@ def test_the_readme_only_names_targets_the_project_has(generate):
     # It is also invisible to a search for the building block's name — the cloud
     # tier is reached through `test_api_cloud`, which says neither GCP nor
     # gcloud.
-    full = generate(cloud_provider="gcp", modules=MODULES)
-    minimal = generate(cloud_provider="none", modules=[])
-    mentioned = {project: mentioned_targets(project) for project in (full, minimal)}
+    variants = [
+        ("gcp", generate(cloud_provider="gcp", modules=MODULES), True),
+        ("aws", generate(cloud_provider="aws", modules=MODULES), True),
+        ("none", generate(cloud_provider="none", modules=[]), False),
+    ]
 
-    for project, targets in mentioned.items():
+    for label, project, expects_cloud in variants:
+        targets = mentioned_targets(project)
         invented = targets - defined_targets(project)
-        assert not invented, f"the README documents targets that do not exist: {sorted(invented)}"
+        assert not invented, f"the README ({label}) documents targets that do not exist: {sorted(invented)}"
 
-    # The guard above must not be satisfied by documenting nothing at all: the
-    # cloud tier is named where its target exists.
-    assert "test_api_cloud" in mentioned[full]
-    assert "test_api_cloud" not in mentioned[minimal]
+        if expects_cloud:
+            assert "test_api_cloud" in targets
+        else:
+            assert "test_api_cloud" not in targets
 
 
-def test_no_answer_placeholder_survives(generate):
-    project = generate()
+@pytest.mark.parametrize("cloud_provider", CLOUD_PROVIDERS)
+def test_no_answer_placeholder_survives(generate, cloud_provider):
+    project = generate(cloud_provider=cloud_provider)
 
     # A file whose name lost its `.jinja` suffix is copied byte for byte, and
     # keeps its `{{ ... }}` — the generated project then fails at runtime,
@@ -239,11 +285,12 @@ def test_no_answer_placeholder_survives(generate):
         and not NOT_OURS.intersection(path.parts)
         and JINJA_LEFTOVER.search(path.read_text(errors="ignore"))
     ]
-    assert not offenders, f"a file was copied without being rendered: {offenders}"
+    assert not offenders, f"a file was copied without being rendered ({cloud_provider}): {offenders}"
 
 
-def test_the_generated_files_are_parseable(generate):
-    project = generate()
+@pytest.mark.parametrize("cloud_provider", CLOUD_PROVIDERS)
+def test_the_generated_files_are_parseable(generate, cloud_provider):
+    project = generate(cloud_provider=cloud_provider)
 
     with (project / "pyproject.toml").open("rb") as handle:
         metadata = tomllib.load(handle)["project"]

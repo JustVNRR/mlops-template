@@ -1,7 +1,7 @@
 # 🚀 MLOps Template
 
 A [Copier](https://copier.readthedocs.io) template for a Machine Learning
-project: training, experiment tracking, a serving API and GCP deployment —
+project: training, experiment tracking, a serving API and cloud deployment (GCP or AWS) —
 driven by a Makefile, checked by a CI, and **runnable straight away, with no
 cloud account**.
 
@@ -48,7 +48,7 @@ the generated `README.md`.
 | `author_email` | **required**, refused unless it looks like an address | `pyproject.toml` |
 | `license` | `Proprietary` by default | `pyproject.toml`, and the `LICENSE` file |
 | `copyright_holder` | the author — asked only for an open license | `LICENSE` |
-| `cloud_provider` | `gcp` by default (`gcp` or `none`) | cloud SDKs, Terraform IaC, CD workflow and Makefile cloud targets |
+| `cloud_provider` | `gcp` by default (`gcp`, `aws`, or `none`) | cloud SDKs, Terraform IaC, CD workflow and Makefile cloud targets |
 | `modules` | all three by default (`mlflow`, `prefect`, `monitoring`) | which optional MLOps building blocks the project gets |
 
 The required ones have a `placeholder` and no `default`: the field shows an
@@ -93,20 +93,21 @@ one — a broken condition writes all six, or none.
 
 ### Cloud provider & building blocks
 
-`cloud_provider` chooses the target cloud (`gcp` or `none`), and `modules` is a
+`cloud_provider` chooses the target cloud (`gcp`, `aws`, or `none`), and `modules` is a
 multi-select for cross-cutting MLOps blocks (`mlflow`, `prefect`, `monitoring`).
 Unselected blocks have their files, dependencies, Makefile targets, tests,
 environment variables and README sections omitted completely.
 
 | Choice | What it brings | Unselected, the project loses |
 |---|---|---|
-| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
+| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, WIF CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, GCP dependencies & tests, `DATA_SOURCE=bigquery` |
+| `aws` (`cloud_provider`) | S3 data & model registry, ECR, App Runner API, ECS Fargate training, Terraform IaC, OIDC CD workflow | `make/{aws,ecr,apprunner,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, `boto3`/`moto` & AWS tests, `DATA_SOURCE=s3` |
 | `mlflow` (`modules`) | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
 | `prefect` (`modules`) | orchestration of the full retraining cycle | `interface/workflow.py`, `prefect.yaml`, `tests/interface/test_workflow.py`, `make run_workflow`, `make prefect_deploy` |
 | `monitoring` (`modules`) | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
 
 Every combination the questions allow is meant to work, and
-`tests/test_project.py` tries all sixteen of them.
+`tests/test_project.py` tries all 24 of them.
 
 The container is deliberately **not** on that list. `Dockerfile`,
 `docker-compose.yml`, `make/docker.mk` and the container tier of the API tests
@@ -115,10 +116,10 @@ conditions it meets in production, and how the image that a deployment needs
 gets built. Unticking everything still leaves `make docker_build_local` and
 `make test_api_docker`.
 
-`gcp` does not reach into `make/docker.mk`. Publishing an image to Artifact
-Registry needs both, but that file ships to every project — so the targets that
-talk to the cloud live in `make/artifact_registry.mk`, which only a project
-built with `gcp` receives.
+`gcp` and `aws` do not reach into `make/docker.mk`. Publishing an image to
+Artifact Registry or Amazon ECR needs a cloud account, whereas `make/docker.mk`
+ships to every project — so cloud registry targets live in `make/artifact_registry.mk`
+(`gcp`) or `make/ecr.mk` (`aws`).
 
 ### What the project owns
 
@@ -237,10 +238,12 @@ gains or loses a file, `FILES_PER_PROVIDER` / `FILES_PER_MODULE` in
 
 The root CI (`.github/workflows/ci.yml`) also validates generated projects
 against:
-- `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check`
+- `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check` (both GCP and AWS templates)
 - `actionlint` on all generated GitHub Actions workflows
 - `fsouza/fake-gcs-server` for end-to-end GCS SDK roundtrips and a Docker
   serving smoke test loading a model directly from emulated GCS (`MODEL_TARGET=gcs`)
+- `moto_server` for end-to-end `boto3` S3 roundtrips (`@mock_aws` unit tests + HTTP
+  emulator) and a Docker serving smoke test loading a model from S3 (`MODEL_TARGET=s3`)
 
 One job generates a project from hostile answers — a quote, a backslash, a
 triple quote — and checks that each one comes back verbatim. An escaping bug is
@@ -254,6 +257,6 @@ reading the CI, which is what installs, lints and runs the generated projects.
 
 A FastAPI service, a scikit-learn pipeline driven by a Makefile, a local model
 registry, notebooks, a test suite split by tier (in memory, container,
-deployed), and — depending on the answer to `modules` — MLflow tracking,
-Prefect orchestration and the Google Cloud deployment paths. The generated
+deployed), and — depending on `cloud_provider` and `modules` — GCP or AWS
+deployment paths, MLflow tracking and Prefect orchestration. The generated
 `README.md` documents exactly what that project contains, and nothing else.

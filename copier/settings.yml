@@ -38,28 +38,32 @@ _exclude:
   - models/models/
   - models/params/
   - models/metrics/
-  # Optional building blocks, removed by the flags derived from `modules`. The
-  # pattern is matched against the path as it will land in the project — so the
-  # templates suffix is NOT part of it: `make/gcp.mk` matches
-  # `make/gcp.mk.jinja` too, and the Docker block is not on this list at all:
-  # nothing removes it.
+  # Optional building blocks, removed by the flags derived from `cloud_provider`
+  # and `modules`. The pattern is matched against the path as it will land in
+  # the project — so the templates suffix is NOT part of it: `make/gcp.mk`
+  # matches `make/gcp.mk.jinja` too, and the Docker block is not on this list at
+  # all: nothing removes it.
   - "{% if not with_gcp %}make/gcp.mk{% endif %}"
   - "{% if not with_gcp %}make/bigquery.mk{% endif %}"
   - "{% if not with_gcp %}make/vm.mk{% endif %}"
   - "{% if not with_gcp %}make/cloudrun.mk{% endif %}"
   - "{% if not with_gcp %}make/artifact_registry.mk{% endif %}"
-  - "{% if not with_gcp %}make/terraform.mk{% endif %}"
-  - "{% if not with_gcp %}infra/{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/versions.tf{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/variables.tf{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/main.tf{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/outputs.tf{% endif %}"
-  - "{% if not with_gcp %}infra/terraform/terraform.tfvars.example{% endif %}"
   - "{% if not with_gcp %}scripts/setup_vm.sh{% endif %}"
   - "{% if not with_gcp %}tests/infrastructure/test_gcp_setup.py{% endif %}"
-  - "{% if not with_gcp %}tests/api/test_cloud_endpoints.py{% endif %}"
-  - "{% if not with_gcp %}.github/workflows/deploy.yml{% endif %}"
+  - "{% if not with_aws %}make/aws.mk{% endif %}"
+  - "{% if not with_aws %}make/ecr.mk{% endif %}"
+  - "{% if not with_aws %}make/apprunner.mk{% endif %}"
+  - "{% if not with_aws %}tests/infrastructure/test_aws_setup.py{% endif %}"
+  - "{% if not with_cloud %}make/terraform.mk{% endif %}"
+  - "{% if not with_cloud %}infra/{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/versions.tf{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/variables.tf{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/main.tf{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/outputs.tf{% endif %}"
+  - "{% if not with_cloud %}infra/terraform/terraform.tfvars.example{% endif %}"
+  - "{% if not with_cloud %}tests/api/test_cloud_endpoints.py{% endif %}"
+  - "{% if not with_cloud %}.github/workflows/deploy.yml{% endif %}"
   - "{% if not with_prefect %}prefect.yaml{% endif %}"
   - "{% if not with_prefect %}src/{{ package_name }}/interface/workflow.py{% endif %}"
   - "{% if not with_prefect %}tests/interface/test_workflow.py{% endif %}"

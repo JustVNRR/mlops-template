@@ -37,6 +37,8 @@ dependencies = [
   "pandera>=0.20",
 {% if with_gcp %}  # --- Remote model registry (GCS) ---
   "google-cloud-storage>=2.17",
+{% endif %}{% if with_aws %}  # --- Remote model registry & data loader (S3) ---
+  "boto3>=1.35",
 {% endif %}{% if with_mlflow %}  # --- Model lifecycle (MLflow) ---
   "mlflow>=2.14",
 {% endif %}
@@ -71,6 +73,7 @@ dev = [
   "types-PyYAML>=6.0",
 {% if with_prefect %}  "types-requests>=2.32",
   "types-python-dateutil>=2.9",
+{% endif %}{% if with_aws %}  "moto[s3]>=5.0",
 {% endif %}  "ipykernel>=6.29",   # running the notebooks
 ]
 
@@ -126,7 +129,7 @@ testpaths = ["tests"]
 addopts = "-v -ra -s --tb=short -W ignore::DeprecationWarning -m 'not integration'"
 asyncio_mode = "auto"
 markers = [
-  "integration: requires a real external service (GCP, Docker container, deployed API). Excluded by default; run with `-m integration`.",
+  "integration: requires a real external service (cloud provider, Docker container, deployed API). Excluded by default; run with `-m integration`.",
 ]
 
 # ==============================================================================
