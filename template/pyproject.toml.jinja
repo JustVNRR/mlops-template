@@ -31,9 +31,10 @@ dependencies = [
   "pandas>=2.2",
   "numpy>=1.26",
   "scikit-learn>=1.5",
-{% if with_gcp %}  # Required for the pandas <-> BigQuery interop (load_table_from_dataframe
-  # and result.to_dataframe). Without them, the BQ calls fail at runtime.
+  "joblib>=1.4",
   "pyarrow>=16.0",
+{% if with_gcp %}  # Required for pandas <-> BigQuery interop (load_table_from_dataframe
+  # and result.to_dataframe). Without it, the BQ calls fail at runtime.
   "db-dtypes>=1.2",
 
   # --- Google Cloud ---

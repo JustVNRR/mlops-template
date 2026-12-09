@@ -19,6 +19,7 @@ it would only move the failure to the first `uv sync` on someone else's machine.
 """
 
 import ast
+import re
 import tomllib
 
 import pytest
@@ -79,3 +80,14 @@ def test_a_malformed_version_is_refused(copie, version):
 
     assert result.exit_code != 0
     assert "version" in str(result.exception)
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES, ids=repr)
+def test_docker_image_names_are_valid_even_for_hostile_project_names(generate, name):
+    project = generate(project_name=name, author_name=name, package_short_description=name)
+    env_sample = (project / ".env.sample").read_text()
+
+    for var in ("DOCKER_LOCAL_IMAGE", "GAR_IMAGE"):
+        match = re.search(rf"^{var}=(.+)$", env_sample, re.MULTILINE)
+        assert match is not None, f"{var} missing from .env.sample"
+        assert re.fullmatch(r"[a-z][a-z0-9-]*", match.group(1)), f"invalid {var}: {match.group(1)!r}"

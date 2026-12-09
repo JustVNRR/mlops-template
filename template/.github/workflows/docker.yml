@@ -65,7 +65,9 @@ jobs:
       - name: Check /predict answers 503 with no model
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' \
-            "http://localhost:8000/predict?numeric_feature_1=5&numeric_feature_2=2&numeric_feature_3=14&categorical_feature_1=a")
+            -X POST "http://localhost:8000/predict" \
+            -H "Content-Type: application/json" \
+            -d '{"numeric_feature_1": 5, "numeric_feature_2": 2, "numeric_feature_3": 14, "categorical_feature_1": "a"}')
           if [ "$code" != "503" ]; then
             echo "❌ /predict answered $code, expected 503 with no model"
             exit 1

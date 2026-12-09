@@ -1,8 +1,9 @@
+import secrets
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import pandas as pd
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 
@@ -11,7 +12,8 @@ from {{ package_name }}.api.schemas import (
     ModelFeatures,
     PredictionResponse,
 )
-from {{ package_name }}.ml_logic.registry import DEFAULT_ALIAS, load_model
+from {{ package_name }}.ml_logic.registry import DEFAULT_ALIAS, load_model, load_model_metadata
+from {{ package_name }}.params import MODEL_RELOAD_TOKEN
 
 
 # ==============================================================================
@@ -28,11 +30,16 @@ async def lifespan(app: FastAPI):
     `app.state.model_error` holds the failure message for diagnosis.
     """
     app.state.model = None
+    app.state.model_metadata = None
     app.state.model_error = None
 
     try:
         app.state.model = load_model()
+        if app.state.model is not None:
+            app.state.model_metadata = load_model_metadata()
     except Exception as error:  # unimplemented target, corrupt file, credentials…
+        app.state.model = None
+        app.state.model_metadata = None
         app.state.model_error = f"{type(error).__name__}: {error}"
 
     if app.state.model is None:
@@ -45,6 +52,7 @@ async def lifespan(app: FastAPI):
     yield
 
     app.state.model = None
+    app.state.model_metadata = None
 
 
 app = FastAPI(
@@ -111,16 +119,17 @@ def root() -> dict:
 @app.get("/model")
 def model_info(request: Request) -> dict:
     """
-    State of the model currently being served.
+    State and provenance metadata of the model currently being served.
 
-    Useful in production to check that a deployment did load a model, without
-    having to trigger a prediction.
+    Useful in production to verify which artifact/version is active without
+    triggering a prediction.
     """
     loaded = getattr(request.app.state, "model", None) is not None
 
     return {
         "model_loaded": loaded,
         "model_error": getattr(request.app.state, "model_error", None),
+        "model_metadata": getattr(request.app.state, "model_metadata", None),
     }
 
 
@@ -128,16 +137,35 @@ def model_info(request: Request) -> dict:
 # 🔄 MODEL LIFECYCLE
 # ==============================================================================
 @app.put("/model")
-def update_model(stage: str = DEFAULT_ALIAS) -> dict:
+def update_model(
+    request: Request,
+    stage: str = DEFAULT_ALIAS,
+    x_admin_token: Annotated[str | None, Header()] = None,
+) -> dict:
     """
     Hot-swap the model held in memory, with no service restart.
 
-    `stage` names the model to load in a remote registry; it is ignored by the
-    local one, where the most recent model always wins. Answers 404 when the
-    model cannot be found and 500 when loading it fails.
+    Requires `MODEL_RELOAD_TOKEN` to be configured in the environment and passed
+    via the `X-Admin-Token` header (403 if disabled, 401 if invalid).
+
+    Note: hot-swapping only updates the current worker/replica; in multi-replica
+    production deployments, prefer immutable container/revision rollouts.
     """
+    if not MODEL_RELOAD_TOKEN:
+        raise HTTPException(
+            status_code=403,
+            detail="Model reload endpoint is disabled. Set MODEL_RELOAD_TOKEN in your environment to enable it.",
+        )
+
+    if not x_admin_token or not secrets.compare_digest(x_admin_token, MODEL_RELOAD_TOKEN):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing X-Admin-Token header.",
+        )
+
     try:
         new_model = load_model(stage=stage)
+        new_metadata = load_model_metadata(stage=stage) if new_model is not None else None
     except Exception as error:
         raise HTTPException(
             status_code=500,
@@ -151,8 +179,9 @@ def update_model(stage: str = DEFAULT_ALIAS) -> dict:
         )
 
     # Hot-swap the loaded model stored in FastAPI application state
-    app.state.model = new_model
-    app.state.model_error = None
+    request.app.state.model = new_model
+    request.app.state.model_metadata = new_metadata
+    request.app.state.model_error = None
 
     return {
         "status": "success",
@@ -163,22 +192,22 @@ def update_model(stage: str = DEFAULT_ALIAS) -> dict:
 # ==============================================================================
 # 🔮 PREDICTION
 # ==============================================================================
-@app.get("/predict", response_model=PredictionResponse)
+@app.post("/predict", response_model=PredictionResponse)
 def predict(
-    params: Annotated[ModelFeatures, Query()],
+    payload: ModelFeatures,
     model: Annotated[Any, Depends(get_model)],
 ) -> PredictionResponse:
     """
-    Predict for a single row.
+    Predict for a single row from a JSON request body.
 
-    The parameters are validated by Pydantic BEFORE reaching the model: an
+    The payload is validated by Pydantic BEFORE reaching the model: an
     incomplete or nonsensical request receives an explicit 422.
 
     ⚠️ No call to preprocess_features() here: the model is a Pipeline that
     already embeds the fitted preprocessor. Reapplying it by hand would use
     different means and different categories than training did.
     """
-    X_pred = pd.DataFrame([params.model_dump()])
+    X_pred = pd.DataFrame([payload.model_dump()])
     y_pred = model.predict(X_pred)
 
     return PredictionResponse(prediction=float(y_pred[0]))

@@ -53,7 +53,10 @@ FILES_PER_MODULE = {
         "tests/infrastructure/test_gcp_setup.py",
         "tests/api/test_cloud_endpoints.py",
     ],
-    "prefect": [f"src/{PACKAGE}/interface/workflow.py"],
+    "prefect": [
+        f"src/{PACKAGE}/interface/workflow.py",
+        "tests/interface/test_workflow.py",
+    ],
 }
 
 # Every target that needs a GCP project. They live in a file of their own, which

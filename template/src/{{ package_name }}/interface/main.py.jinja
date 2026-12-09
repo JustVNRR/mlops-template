@@ -4,9 +4,11 @@ from loguru import logger
 
 from {{ package_name }}.ml_logic.data import (
     clean_data,
+    compute_data_hash,
     get_raw_data,
     load_processed_data,
     save_processed_data,
+    split_data,
 )
 from {{ package_name }}.ml_logic.model import build_model, evaluate_model, train_model
 from {{ package_name }}.ml_logic.registry import (
@@ -39,15 +41,13 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
 
 {% if with_mlflow %}@mlflow_run
 {% endif %}def train(
-    min_date: str | None = None,
-    max_date: str | None = None,
     split_ratio: float = 0.2,
     **model_params,
 ) -> float:
     """
     - Load the processed dataset produced by `preprocess()`
-    - Split it into train / validation
-    - Fit the model, persist it and its metrics
+    - Split it reproducibly into train / validation
+    - Fit the model, persist it with provenance metadata, and save metrics
 
     Return the validation MAE as a float.
 
@@ -58,14 +58,8 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
     logger.info("Use case: train")
 
     data = load_processed_data()
-
-    # Reproducible split. On a time series, replace it with a CHRONOLOGICAL
-    # split (rows are already ordered by date) — shuffling would mean training
-    # on the future to predict the past:
-    #   train_size = int(len(data) * (1 - split_ratio))
-    #   train_df, val_df = data.iloc[:train_size], data.iloc[train_size:]
-    train_df = data.sample(frac=1 - split_ratio, random_state=42)
-    val_df = data.drop(train_df.index)
+    data_hash = compute_data_hash(data)
+    train_df, val_df = split_data(data, split_ratio=split_ratio)
 
     X_train, y_train = train_df[ALL_FEATURES], train_df[TARGET_COLUMN]
     X_val, y_val = val_df[ALL_FEATURES], val_df[TARGET_COLUMN]
@@ -75,10 +69,20 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
 
     metrics = evaluate_model(model, X_val, y_val)
 
-    save_model(model)
+    save_model(
+        model,
+        metadata={
+            "data_hash": data_hash,
+            "row_count": len(X_train),
+            "split_ratio": split_ratio,
+            "metrics": metrics,
+        },
+        input_example=X_train.head(5),
+    )
     save_results(
         params=dict(
             context="train",
+            data_hash=data_hash,
             row_count=len(X_train),
             split_ratio=split_ratio,
             **model_params,
@@ -92,14 +96,16 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
 
 {% if with_mlflow %}@mlflow_run
 {% endif %}def evaluate(
-    min_date: str | None = None,
-    max_date: str | None = None,
     stage: str = DEFAULT_ALIAS,
+    split_ratio: float = 0.2,
+    eval_data: pd.DataFrame | None = None,
 ) -> float | None:
     """
-    Evaluate the performance of the latest production model on processed data.
+    Evaluate the performance of the latest production model on the holdout slice.
 
-    Return the MAE as a float, or None if no model is available.
+    Using the same `split_data()` holdout slice as `train()` guarantees that
+    champion and challenger metrics are compared on identical unseen data.
+    Return the MAE as a float, or None if no model or data is available.
     """
     logger.info("Use case: evaluate")
 
@@ -108,16 +114,23 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
         logger.warning("No model to evaluate - train one first: make run_train")
         return None
 
-    data = load_processed_data()
-    if data.empty:
-        logger.warning("No data to evaluate on - run this first: make run_preprocess")
-        return None
+    if eval_data is None:
+        data = load_processed_data()
+        if data.empty:
+            logger.warning("No data to evaluate on - run this first: make run_preprocess")
+            return None
+        _, eval_df = split_data(data, split_ratio=split_ratio)
+    else:
+        eval_df = eval_data
+        if eval_df.empty:
+            logger.warning("No data to evaluate on - evaluation slice is empty")
+            return None
 
-    X, y = data[ALL_FEATURES], data[TARGET_COLUMN]
+    X, y = eval_df[ALL_FEATURES], eval_df[TARGET_COLUMN]
     metrics = evaluate_model(model, X, y)
 
     save_results(
-        params=dict(context="evaluate", row_count=len(X)),
+        params=dict(context="evaluate", row_count=len(X), stage=stage),
         metrics=metrics,
     )
 

@@ -4,8 +4,10 @@ import pytest
 
 from {{ package_name }}.ml_logic.data import (
     clean_data,
+    compute_data_hash,
     load_processed_data,
     save_processed_data,
+    split_data,
 )
 from {{ package_name }}.ml_logic.demo_data import generate_demo_data
 from {{ package_name }}.params import ALL_FEATURES, CATEGORICAL_FEATURES, DTYPES_RAW, TARGET_COLUMN
@@ -109,20 +111,22 @@ def test_clean_data_is_idempotent():
 
 
 def test_save_and_load_processed_data_roundtrip(tmp_path):
-    df = generate_demo_data(20)
-    path = tmp_path / "processed.csv"
+    df = clean_data(generate_demo_data(20))
+    path = tmp_path / "processed.parquet"
 
     save_processed_data(df, path=path)
     loaded = load_processed_data(path=path)
 
     assert len(loaded) == len(df)
     assert list(loaded.columns) == list(df.columns)
+    for column, expected_dtype in DTYPES_RAW.items():
+        assert str(loaded[column].dtype) == expected_dtype, column
     assert path.is_file()
 
 
 def test_save_processed_data_creates_missing_directories(tmp_path):
     """`make run_preprocess` must work on a fresh clone, with no mkdir."""
-    path = tmp_path / "deep" / "processed.csv"
+    path = tmp_path / "deep" / "processed.parquet"
 
     save_processed_data(generate_demo_data(5), path=path)
 
@@ -132,4 +136,30 @@ def test_save_processed_data_creates_missing_directories(tmp_path):
 def test_load_processed_data_error_points_to_the_fix(tmp_path):
     """The message must name the command to run, not just 'file not found'."""
     with pytest.raises(FileNotFoundError, match="run_preprocess"):
-        load_processed_data(path=tmp_path / "missing.csv")
+        load_processed_data(path=tmp_path / "missing.parquet")
+
+
+def test_split_data_is_reproducible_and_disjoint():
+    df = generate_demo_data(50)
+    train_a, eval_a = split_data(df, split_ratio=0.2, random_state=42)
+    train_b, eval_b = split_data(df, split_ratio=0.2, random_state=42)
+
+    pd.testing.assert_frame_equal(train_a, train_b)
+    pd.testing.assert_frame_equal(eval_a, eval_b)
+    assert set(train_a.index).isdisjoint(set(eval_a.index))
+    assert len(train_a) + len(eval_a) == len(df)
+
+
+def test_split_data_rejects_invalid_ratio():
+    df = generate_demo_data(10)
+    with pytest.raises(ValueError, match="split_ratio"):
+        split_data(df, split_ratio=1.0)
+
+
+def test_compute_data_hash_detects_changes():
+    df = generate_demo_data(20, seed=1)
+    assert compute_data_hash(df) == compute_data_hash(df.copy())
+
+    modified = df.copy()
+    modified.loc[0, TARGET_COLUMN] += 1.0
+    assert compute_data_hash(df) != compute_data_hash(modified)

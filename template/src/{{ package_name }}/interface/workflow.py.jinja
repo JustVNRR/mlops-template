@@ -17,19 +17,28 @@ from {{ package_name }}.interface.main import evaluate, preprocess, train
 )
 
 
+def should_promote_model(old_mae: float | None, new_mae: float, threshold: float) -> bool:
+    """Promote only when the challenger meets the quality threshold AND beats the champion."""
+    if new_mae >= threshold:
+        return False
+    if old_mae is None:
+        return True
+    return new_mae < old_mae
+
+
 @task
 def preprocess_new_data(min_date: str, max_date: str) -> None:
     return preprocess(min_date=min_date, max_date=max_date)
 
 
 @task
-def evaluate_production_model(min_date: str, max_date: str) -> float | None:
-    return evaluate(min_date=min_date, max_date=max_date)
+def evaluate_production_model(split_ratio: float = 0.2) -> float | None:
+    return evaluate(split_ratio=split_ratio)
 
 
 @task
-def re_train(min_date: str, max_date: str, split_ratio: float) -> float:
-    return train(min_date=min_date, max_date=max_date, split_ratio=split_ratio)
+def re_train(split_ratio: float = 0.2) -> float:
+    return train(split_ratio=split_ratio)
 
 
 {% if with_mlflow %}@task
@@ -44,9 +53,9 @@ def promote(alias: str = DEFAULT_ALIAS) -> None:
 
 
 {% endif %}@task
-def notify(old_mae: float | None, new_mae: float) -> None:
+def notify(old_mae: float | None, new_mae: float, promoted: bool) -> None:
     """
-    Notify about the performance.
+    Notify about the promotion outcome.
     """
     # With no webhook configured, say so and stop there: a notification that
     # cannot be sent must not fail an otherwise successful pipeline.
@@ -55,13 +64,23 @@ def notify(old_mae: float | None, new_mae: float) -> None:
         return
 
     url = f"{NOTIFY_BASE_URL}/{NOTIFY_CHANNEL}/messages"
+    old_display = f"{old_mae:.3f}" if old_mae is not None else "None"
 
-    if new_mae < MAE_THRESHOLD:
-        content = f"🚀 New model replacing old in production with MAE: {new_mae} the Old MAE was: {old_mae}"
+    if promoted:
+        content = (
+            f"🚀 New model promoted to production (MAE: {new_mae:.3f}, previous: {old_display}, "
+            f"threshold: {MAE_THRESHOLD})"
+        )
     elif old_mae is not None and old_mae < MAE_THRESHOLD:
-        content = f"✅ Old model still good enough: Old MAE: {old_mae} - New MAE: {new_mae}"
+        content = (
+            f"✅ Previous model kept in production (old MAE: {old_display}, challenger MAE: {new_mae:.3f}, "
+            f"threshold: {MAE_THRESHOLD})"
+        )
     else:
-        content = f"🚨 No model good enough: Old MAE: {old_mae} - New MAE: {new_mae}"
+        content = (
+            f"🚨 No model meets quality threshold ({MAE_THRESHOLD}): old MAE={old_display}, "
+            f"challenger MAE={new_mae:.3f}"
+        )
 
     data = dict(author=NOTIFY_AUTHOR, content=content)
 
@@ -70,15 +89,15 @@ def notify(old_mae: float | None, new_mae: float) -> None:
 
 
 @flow(name=PREFECT_FLOW_NAME)
-def train_flow() -> dict:
+def train_flow(split_ratio: float = 0.2) -> dict:
     """
     Run the full model-refresh cycle as a Prefect flow:
 
     - preprocess one month of new data, starting from EVALUATION_START_DATE
-    - compute `old_mae`: the production model, evaluated over that period
-    - compute `new_mae`: the retrained model, evaluated over the same period
-    - promote the new model if it beats the old one
-    - notify with the outcome
+    - compute `old_mae`: the production model, evaluated on the holdout split
+    - compute `new_mae`: the retrained model, evaluated on the same holdout split
+    - promote the new model iff it meets MAE_THRESHOLD and beats `old_mae`
+    - notify with the exact promotion outcome
     """
     if not EVALUATION_START_DATE:
         raise ValueError(
@@ -97,42 +116,31 @@ def train_flow() -> dict:
     #    The order is what makes this comparison valid: `train()` saves a new
     #    model, and an `evaluate()` run afterwards would load that one — comparing
     #    the new model against itself and basing the promotion on it.
-    old_mae = evaluate_production_model.submit(min_date=min_date, max_date=max_date).result()
+    old_mae = evaluate_production_model.submit(split_ratio=split_ratio).result()
 
-    # 3. Retrain
-    new_mae = re_train.submit(min_date=min_date, max_date=max_date, split_ratio=0.2).result()
+    # 3. Retrain on the same split ratio so `old_mae` and `new_mae` score the exact same holdout slice
+    new_mae = re_train.submit(split_ratio=split_ratio).result()
 
-{% if with_mlflow %}    # 4. Promote the new model if it beats the one in production
-    if old_mae is None:
-        logger.info(f"No model in production: the new one (MAE {new_mae:.3f}) becomes the reference")
-        should_promote = True
-    elif new_mae < old_mae:
-        logger.info(f"New model promoted: MAE {new_mae:.3f}, replacing {old_mae:.3f}")
-        should_promote = True
+    # 4. Decide promotion against BOTH MAE_THRESHOLD and champion performance
+    promoted = should_promote_model(old_mae=old_mae, new_mae=new_mae, threshold=MAE_THRESHOLD)
+
+    if promoted:
+        logger.info(f"New model promoted: MAE {new_mae:.3f} (previous: {old_mae}, threshold: {MAE_THRESHOLD})")
+{% if with_mlflow %}        promote.submit(alias=DEFAULT_ALIAS).result()
+{% endif %}    elif new_mae >= MAE_THRESHOLD:
+        logger.warning(f"Challenger rejected: MAE {new_mae:.3f} >= threshold {MAE_THRESHOLD}")
     else:
-        logger.info(f"Previous model kept: MAE {old_mae:.3f}, the new one scored {new_mae:.3f}")
-        should_promote = False
+        logger.info(f"Previous model kept: MAE {old_mae:.3f}, challenger scored {new_mae:.3f}")
 
-    if should_promote:
-        promote.submit(alias=DEFAULT_ALIAS).result()
-
-{% else %}    # 4. Compare the two models. There is no registry to promote into, and with
-    #    a local one `load_model()` serves the most recent file: the freshly
-    #    trained model is already the one in use.
-    if old_mae is None:
-        logger.info(f"No reference model: the new one (MAE {new_mae:.3f}) becomes the reference")
-    else:
-        logger.info(f"New MAE {new_mae:.3f} against the reference {old_mae:.3f}")
-
-{% endif %}    notify.submit(old_mae, new_mae).result()
+    notify.submit(old_mae, new_mae, promoted).result()
 
     return {
         "min_date": min_date,
         "max_date": max_date,
         "old_mae": old_mae,
         "new_mae": new_mae,
-{% if with_mlflow %}        "promoted": should_promote,
-{% endif %}    }
+        "promoted": promoted,
+    }
 
 
 if __name__ == "__main__":

@@ -100,7 +100,7 @@ sections simply are not there — not commented out, absent.
 |---|---|---|
 | `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry | `make/{gcp,bigquery,vm,cloudrun,artifact_registry}.mk`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
 | `mlflow` | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
-| `prefect` | orchestration of the full retraining cycle | `interface/workflow.py` in its entirety, `make run_workflow` |
+| `prefect` | orchestration of the full retraining cycle | `interface/workflow.py` in its entirety, `tests/interface/test_workflow.py`, `make run_workflow` |
 
 Every combination the questions allow is meant to work, and
 `tests/test_project.py` tries all eight of them.

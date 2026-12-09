@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -18,7 +19,7 @@ from {{ package_name }}.params import (
 # Clean dataset produced by `preprocess()` and consumed by `train()`.
 # This is what makes the pipeline steps independent: `make run_train` works
 # even if `make run_preprocess` ran in another shell.
-PROCESSED_DATA_PATH = LOCAL_DATA_PATH / "processed" / "processed.csv"
+PROCESSED_DATA_PATH = LOCAL_DATA_PATH / "processed" / "processed.parquet"
 
 
 # ==============================================================================
@@ -166,23 +167,53 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
 
 
 # ==============================================================================
-# 💾 PERSISTING THE CLEAN DATASET
+# 💾 PERSISTING, SPLITTING & HASHING THE CLEAN DATASET
 # ==============================================================================
 def save_processed_data(df: pd.DataFrame, path: Path | None = None) -> Path:
-    """Persist the clean dataset for the following pipeline steps."""
+    """Persist the clean dataset as Parquet to preserve declared dtypes."""
     path = path or PROCESSED_DATA_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(path, index=False)
+    df.to_parquet(path, index=False)
 
     logger.info(f"Processed data saved: {path} ({len(df)} rows)")
     return path
 
 
 def load_processed_data(path: Path | None = None) -> pd.DataFrame:
-    """Reload the clean dataset produced by `preprocess()`."""
+    """Reload the clean Parquet dataset produced by `preprocess()`."""
     path = path or PROCESSED_DATA_PATH
 
     if not path.is_file():
         raise FileNotFoundError(f"❌ No processed data at {path}\n   → Run this first: make run_preprocess")
 
-    return pd.read_csv(path)
+    return pd.read_parquet(path)
+
+
+def split_data(
+    df: pd.DataFrame,
+    split_ratio: float = 0.2,
+    random_state: int = 42,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Split a dataset reproducibly into (train_df, eval_df).
+
+    Keeping the split in one helper ensures `train()` and `evaluate()` score
+    champion and challenger models on the exact same holdout slice.
+    On a time series, replace this with a chronological slice (`iloc[:n]`, `iloc[n:]`).
+    """
+    if not 0 < split_ratio < 1:
+        raise ValueError(f"❌ split_ratio must be strictly between 0 and 1, got: {split_ratio}")
+
+    train_df = df.sample(frac=1 - split_ratio, random_state=random_state)
+    eval_df = df.drop(train_df.index)
+    return train_df, eval_df
+
+
+def compute_data_hash(df: pd.DataFrame) -> str:
+    """Compute a deterministic short SHA-256 hash over schema and row values."""
+    hasher = hashlib.sha256()
+    schema_repr = "|".join(f"{col}:{dtype}" for col, dtype in df.dtypes.items())
+    hasher.update(schema_repr.encode("utf-8"))
+    row_hashes = pd.util.hash_pandas_object(df, index=True).to_numpy().tobytes()
+    hasher.update(row_hashes)
+    return hasher.hexdigest()[:16]

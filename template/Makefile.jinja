@@ -31,7 +31,7 @@ init_data_folders: ## Create the local data and model registry directories
 	@mkdir -p models/models
 	@mkdir -p models/params
 	@mkdir -p models/metrics
-	@echo "✅ Folders created. Their contents are git-ignored (data/, *.pkl, *.json)."
+	@echo "✅ Folders created. Their contents are git-ignored (data/, *.joblib, *.json)."
 
 clean: ## Clean Python cache, build files, and hidden OS files
 	@echo "🧹 Cleaning up project..."

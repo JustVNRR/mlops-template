@@ -105,7 +105,12 @@ PREFECT_LOG_LEVEL = _optional("PREFECT_LOG_LEVEL")
 # Start of the period the workflow evaluates the models over
 EVALUATION_START_DATE = _optional("EVALUATION_START_DATE")
 
-{% endif %}# --- Logging ---
+{% endif %}# --- API security ---
+# Token required in X-Admin-Token to hot-swap models via PUT /model.
+# Empty disables the endpoint (recommended in multi-replica production).
+MODEL_RELOAD_TOKEN = _optional("MODEL_RELOAD_TOKEN")
+
+# --- Logging ---
 # Verbosity of the application logs (see logging_config.py). INFO shows the
 # pipeline milestones; DEBUG adds the per-file chatter.
 LOG_LEVEL = (_optional("LOG_LEVEL") or "INFO").upper()

@@ -1,10 +1,13 @@
 import json
 import os
-import pickle
 
-import numpy as np
-import pytest
-
+import joblib
+{% if with_mlflow %}import mlflow
+{% endif %}import numpy as np
+{% if with_mlflow %}import pandas as pd
+{% endif %}import pytest
+{% if with_mlflow %}from sklearn.linear_model import LinearRegression
+{% endif %}
 from {{ package_name }}.ml_logic import registry
 
 
@@ -27,8 +30,7 @@ def local_registry(tmp_path, monkeypatch):
 def _write_model(path, payload, mtime):
     """Drop a fake model, forcing its modification time."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "wb") as file:
-        pickle.dump(payload, file)
+    joblib.dump(payload, path)
     os.utime(path, (mtime, mtime))
 
 
@@ -43,23 +45,44 @@ def test_save_model_then_load_model_roundtrip(local_registry):
     assert registry.load_model() == {"weights": [1, 2, 3]}
 
 
+def test_save_model_writes_provenance_manifest(local_registry):
+    registry.save_model({"weights": [1, 2, 3]}, metadata={"data_hash": "abc123"})
+
+    metadata = registry.load_model_metadata()
+    assert metadata is not None
+    assert metadata["source"] == "local"
+    assert metadata["data_hash"] == "abc123"
+    assert len(metadata["sha256"]) == 64
+    assert "saved_at" in metadata
+    assert "sklearn_version" in metadata
+
+
+def test_load_model_rejects_corrupted_checksum(local_registry):
+    registry.save_model({"weights": [1, 2, 3]})
+    model_path = next((local_registry / "models").glob("*.joblib"))
+    model_path.write_bytes(b"corrupted-payload")
+
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        registry.load_model()
+
+
 def test_load_model_picks_most_recent_by_mtime(local_registry):
     """
     Regression test: the previous code used `sorted(paths)[-1]`, i.e.
-    ALPHABETICAL sorting. It picked 'zzz.pkl' even when 'aaa.pkl' was the most
-    recent training run — a silent bug, invisible until filenames stop
-    following the <timestamp>.pkl convention.
+    ALPHABETICAL sorting. It picked 'zzz.joblib' even when 'aaa.joblib' was the
+    most recent training run — a silent bug, invisible until filenames stop
+    following the <timestamp>.joblib convention.
     """
-    _write_model(local_registry / "models" / "zzz.pkl", "old", mtime=1_000_000)
-    _write_model(local_registry / "models" / "aaa.pkl", "recent", mtime=2_000_000)
+    _write_model(local_registry / "models" / "zzz.joblib", "old", mtime=1_000_000)
+    _write_model(local_registry / "models" / "aaa.joblib", "recent", mtime=2_000_000)
 
     # Alphabetical sorting would return "old".
     assert registry.load_model() == "recent"
 
 
-def test_load_model_ignores_non_pickle_files(local_registry):
+def test_load_model_ignores_non_joblib_files(local_registry):
     """A stray file in models/ must not be loaded as a model."""
-    _write_model(local_registry / "models" / "real.pkl", "the good one", mtime=1_000_000)
+    _write_model(local_registry / "models" / "real.joblib", "the good one", mtime=1_000_000)
     (local_registry / "models" / "notes.txt").write_text("not a model")
 
     assert registry.load_model() == "the good one"
@@ -128,50 +151,117 @@ def test_save_results_accepts_partial_payloads(local_registry):
 
     registry.save_results(metrics={"b": 2})
     assert list((local_registry / "params").glob("*.json")) != []
-
+{% if with_gcp %}
 
 # ==============================================================================
-# UNIMPLEMENTED TARGETS
+# GCS TARGET
 # ==============================================================================
 
 
-# Targets that this project cannot serve: the building block providing them was
-# left out at generation time.
-#
-# The comma sits BETWEEN the entries rather than after each one. Written the
-# other way, a project built with `gcp` and without `mlflow` renders
-# `["gcs", ]`, which `ruff format --check` rejects — a check the generated
-# project's own CI runs on every push, and which nothing here could see while
-# only two of the eight combinations were linted.
-UNIMPLEMENTED_TARGETS = [{% if with_gcp %}"gcs"{% endif %}{% if with_gcp and with_mlflow %}, {% endif %}{% if with_mlflow %}"mlflow"{% endif %}]
+def test_gcs_save_model_requires_bucket_name(local_registry, monkeypatch):
+    """Config must be validated BEFORE writing anything locally."""
+    monkeypatch.setattr(registry, "MODEL_TARGET", "gcs")
+    monkeypatch.setattr(registry, "BUCKET_NAME", None)
+
+    with pytest.raises(ValueError, match="BUCKET_NAME"):
+        registry.save_model({"weights": [1]})
+
+    assert not (local_registry / "models").exists()
 
 
-def test_save_model_raises_on_unimplemented_target(local_registry, monkeypatch):
-    """An unimplemented target must fail loudly, not silently."""
-    if not UNIMPLEMENTED_TARGETS:
-        # Asserting over an empty list would pass while checking nothing, and a
-        # test that cannot fail is worse than no test.
-        pytest.skip("every target this project can be asked for is implemented")
+def test_gcs_save_and_load_roundtrip(local_registry, monkeypatch):
+    store: dict[str, bytes] = {}
 
-    for target in UNIMPLEMENTED_TARGETS:
-        monkeypatch.setattr(registry, "MODEL_TARGET", target)
+    class FakeBlob:
+        def __init__(self, name: str):
+            self.name = name
+            self.updated = 1.0
 
-        with pytest.raises(NotImplementedError, match=target):
-            registry.save_model(object())
+        def upload_from_filename(self, filename: str) -> None:
+            with open(filename, "rb") as handle:
+                store[self.name] = handle.read()
+
+        def exists(self) -> bool:
+            return self.name in store
+
+        def download_to_filename(self, filename: str) -> None:
+            with open(filename, "wb") as handle:
+                handle.write(store[self.name])
+
+    class FakeBucket:
+        def blob(self, name: str) -> FakeBlob:
+            return FakeBlob(name)
+
+        def list_blobs(self, prefix: str = "") -> list[FakeBlob]:
+            return [FakeBlob(name) for name in store if name.startswith(prefix)]
+
+    class FakeClient:
+        def __init__(self, project=None):
+            self.project = project
+
+        def bucket(self, name: str) -> FakeBucket:
+            return FakeBucket()
+
+    monkeypatch.setattr(registry.storage, "Client", FakeClient)
+    monkeypatch.setattr(registry, "MODEL_TARGET", "gcs")
+    monkeypatch.setattr(registry, "BUCKET_NAME", "test-bucket")
+    monkeypatch.setattr(registry, "GCP_PROJECT", "test-project")
+
+    registry.save_model({"weights": [4, 5, 6]})
+    assert any(name.endswith(".joblib") for name in store)
+    assert any(name.endswith(".meta.json") for name in store)
+
+    for path in (local_registry / "models").glob("*"):
+        path.unlink()
+
+    loaded = registry.load_model()
+    assert loaded == {"weights": [4, 5, 6]}
+{% endif %}{% if with_mlflow %}
+
+# ==============================================================================
+# MLFLOW TARGET
+# ==============================================================================
 
 
-def test_save_model_writes_nothing_on_unimplemented_target(local_registry, monkeypatch):
-    """
-    The target is validated BEFORE writing: otherwise a model would be left on
-    disk while an exception is raised (a partial success).
-    """
-    if not UNIMPLEMENTED_TARGETS:
-        pytest.skip("every target this project can be asked for is implemented")
+def test_mlflow_save_model_requires_configuration(local_registry, monkeypatch):
+    """Config must be validated BEFORE writing anything locally."""
+    monkeypatch.setattr(registry, "MODEL_TARGET", "mlflow")
+    monkeypatch.setattr(registry, "MLFLOW_TRACKING_URI", None)
+    monkeypatch.setattr(registry, "MLFLOW_MODEL_NAME", None)
 
-    for target in UNIMPLEMENTED_TARGETS:
-        monkeypatch.setattr(registry, "MODEL_TARGET", target)
+    with pytest.raises(ValueError, match="MLFLOW_TRACKING_URI"):
+        registry.save_model({"weights": [1]})
 
-        with pytest.raises(NotImplementedError):
-            registry.save_model(object())
+    assert not (local_registry / "models").exists()
 
-        assert not (local_registry / "models").exists()
+
+def test_mlflow_save_alias_and_load_roundtrip(local_registry, monkeypatch, tmp_path):
+    tracking_uri = f"sqlite:///{(tmp_path / 'mlflow.db').as_posix()}"
+    monkeypatch.setattr(registry, "MODEL_TARGET", "mlflow")
+    monkeypatch.setattr(registry, "MLFLOW_TRACKING_URI", tracking_uri)
+    monkeypatch.setattr(registry, "MLFLOW_EXPERIMENT", "test_exp")
+    monkeypatch.setattr(registry, "MLFLOW_MODEL_NAME", "test_regressor")
+
+    X = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0]})
+    y = np.array([2.0, 4.0, 6.0, 8.0])
+    model = LinearRegression().fit(X, y)
+
+    try:
+        registry.save_model(model, input_example=X.head(2))
+        registry.mlflow_set_alias(alias="champion")
+
+        loaded = registry.load_model(stage="champion")
+        assert loaded is not None
+        assert np.allclose(loaded.predict(X.head(1)), [2.0], atol=1e-4)
+
+        metadata = registry.load_model_metadata(stage="champion")
+        assert metadata is not None
+        assert metadata["source"] == "mlflow"
+        assert metadata["alias"] == "champion"
+        assert metadata["version"] == "1"
+
+        assert registry.load_model(stage="nonexistent") is None
+    finally:
+        if mlflow.active_run():
+            mlflow.end_run()
+{% endif %}

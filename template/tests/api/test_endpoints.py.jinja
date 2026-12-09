@@ -1,6 +1,7 @@
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from {{ package_name }}.api import fast
 from {{ package_name }}.api.fast import app
 from {{ package_name }}.ml_logic import registry
 from {{ package_name }}.ml_logic.data import clean_data
@@ -48,7 +49,7 @@ async def client(tmp_path, monkeypatch):
 
 
 # ==============================================================================
-# HEALTH
+# HEALTH & LIFECYCLE
 # ==============================================================================
 
 
@@ -64,15 +65,57 @@ async def test_root_reports_the_service_is_up(client):
     assert response.json() == {"status": "ok", "message": "API is running"}
 
 
-async def test_model_reports_being_loaded(client):
+async def test_model_reports_being_loaded_with_metadata(client):
     """
-    /model must expose the real state of the served model: that is what lets
-    you check a deployment without triggering a prediction.
+    /model must expose the real state and provenance metadata of the served
+    model so deployments can be verified without triggering a prediction.
     """
     response = await client.get("/model")
 
     assert response.status_code == 200
-    assert response.json()["model_loaded"] is True
+    body = response.json()
+    assert body["model_loaded"] is True
+    assert body["model_metadata"] is not None
+    assert "sha256" in body["model_metadata"]
+    assert "saved_at" in body["model_metadata"]
+
+
+async def test_predict_returns_503_when_no_model_loaded(tmp_path, monkeypatch):
+    monkeypatch.setattr(registry, "MODEL_TARGET", "local")
+    monkeypatch.setattr(registry, "MODELS_DIR", tmp_path / "empty_models")
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+            response = await http_client.post("/predict", json=TEST_PARAMS)
+
+    assert response.status_code == 503
+
+
+async def test_put_model_disabled_when_token_unset(client, monkeypatch):
+    monkeypatch.setattr(fast, "MODEL_RELOAD_TOKEN", None)
+    response = await client.put("/model")
+
+    assert response.status_code == 403
+
+
+async def test_put_model_rejects_missing_or_invalid_token(client, monkeypatch):
+    monkeypatch.setattr(fast, "MODEL_RELOAD_TOKEN", "secret-token")
+
+    missing = await client.put("/model")
+    assert missing.status_code == 401
+
+    wrong = await client.put("/model", headers={"X-Admin-Token": "wrong-token"})
+    assert wrong.status_code == 401
+
+
+async def test_put_model_succeeds_with_valid_token(client, monkeypatch):
+    monkeypatch.setattr(fast, "MODEL_RELOAD_TOKEN", "secret-token")
+
+    response = await client.put("/model", headers={"X-Admin-Token": "secret-token"})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "success"
 
 
 # ==============================================================================
@@ -81,25 +124,25 @@ async def test_model_reports_being_loaded(client):
 
 
 async def test_predict_is_up(client):
-    response = await client.get("/predict", params=TEST_PARAMS)
+    response = await client.post("/predict", json=TEST_PARAMS)
 
     assert response.status_code == 200
 
 
 async def test_predict_is_dict(client):
-    response = await client.get("/predict", params=TEST_PARAMS)
+    response = await client.post("/predict", json=TEST_PARAMS)
 
     assert isinstance(response.json(), dict)
 
 
 async def test_predict_has_expected_key(client):
-    response = await client.get("/predict", params=TEST_PARAMS)
+    response = await client.post("/predict", json=TEST_PARAMS)
 
     assert EXPECTED_PREDICT_KEY in response.json(), f"Key '{EXPECTED_PREDICT_KEY}' missing from the response"
 
 
 async def test_predict_val_is_float(client):
-    response = await client.get("/predict", params=TEST_PARAMS)
+    response = await client.post("/predict", json=TEST_PARAMS)
 
     assert isinstance(response.json()[EXPECTED_PREDICT_KEY], float)
 
@@ -110,7 +153,7 @@ async def test_predict_rejects_invalid_input(client):
     Without it, an out-of-range value would produce a silently wrong prediction
     instead of an error.
     """
-    response = await client.get("/predict", params={**TEST_PARAMS, "numeric_feature_1": -1})
+    response = await client.post("/predict", json={**TEST_PARAMS, "numeric_feature_1": -1})
 
     assert response.status_code == 422
 
@@ -118,7 +161,7 @@ async def test_predict_rejects_invalid_input(client):
 async def test_predict_rejects_missing_field(client):
     incomplete = {key: value for key, value in TEST_PARAMS.items() if key != "categorical_feature_1"}
 
-    response = await client.get("/predict", params=incomplete)
+    response = await client.post("/predict", json=incomplete)
 
     assert response.status_code == 422
 

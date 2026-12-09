@@ -30,7 +30,7 @@ _skip_if_exists:
   - LICENSE
 
 # Copier already filters `template/` through .gitignore, so the leftovers of a
-# local run — a dataset, a virtualenv, a .pkl — are skipped anyway. These
+# local run — a dataset, a virtualenv, a .joblib — are skipped anyway. These
 # entries cover what .gitignore does NOT: the runtime directories under
 # `models/`, which nothing tracks and therefore nothing ignores, and the
 # optional building blocks.
@@ -52,3 +52,5 @@ _exclude:
   - "{% if not with_gcp %}tests/infrastructure/test_gcp_setup.py{% endif %}"
   - "{% if not with_gcp %}tests/api/test_cloud_endpoints.py{% endif %}"
   - "{% if not with_prefect %}src/{{ package_name }}/interface/workflow.py{% endif %}"
+  - "{% if not with_prefect %}tests/interface/test_workflow.py{% endif %}"
+  - "{% if not with_prefect %}tests/interface/{% endif %}"

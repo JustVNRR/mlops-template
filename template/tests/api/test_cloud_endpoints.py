@@ -59,27 +59,27 @@ async def test_root_reports_the_service_is_up(service_url):
 
 async def test_predict_is_up(service_url):
     async with AsyncClient(base_url=service_url, timeout=10.0) as client:
-        response = await client.get("/predict", params=TEST_PARAMS)
+        response = await client.post("/predict", json=TEST_PARAMS)
 
     assert response.status_code == 200
 
 
 async def test_predict_is_dict(service_url):
     async with AsyncClient(base_url=service_url, timeout=10.0) as client:
-        response = await client.get("/predict", params=TEST_PARAMS)
+        response = await client.post("/predict", json=TEST_PARAMS)
 
     assert isinstance(response.json(), dict)
 
 
 async def test_predict_has_key(service_url):
     async with AsyncClient(base_url=service_url, timeout=10.0) as client:
-        response = await client.get("/predict", params=TEST_PARAMS)
+        response = await client.post("/predict", json=TEST_PARAMS)
 
     assert EXPECTED_PREDICT_KEY in response.json(), f"Key '{EXPECTED_PREDICT_KEY}' missing from the response"
 
 
 async def test_cloud_api_predict_val_is_float(service_url):
     async with AsyncClient(base_url=service_url, timeout=10.0) as client:
-        response = await client.get("/predict", params=TEST_PARAMS)
+        response = await client.post("/predict", json=TEST_PARAMS)
 
     assert isinstance(response.json()[EXPECTED_PREDICT_KEY], float)

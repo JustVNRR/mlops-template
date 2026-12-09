@@ -1,0 +1,49 @@
+import pytest
+
+from {{ package_name }}.interface import workflow
+
+
+@pytest.mark.parametrize(
+    ("old_mae", "new_mae", "threshold", "expected"),
+    [
+        (None, 2.5, 3.0, True),
+        (None, 3.5, 3.0, False),
+        (2.8, 2.2, 3.0, True),
+        (4.0, 3.5, 3.0, False),
+        (1.5, 2.0, 3.0, False),
+    ],
+)
+def test_should_promote_model(old_mae, new_mae, threshold, expected):
+    assert workflow.should_promote_model(old_mae=old_mae, new_mae=new_mae, threshold=threshold) is expected
+
+
+def test_notify_reports_promotion_status(monkeypatch):
+    sent = []
+
+    class DummyResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    def fake_post(url, data):
+        sent.append((url, data))
+        return DummyResponse()
+
+    monkeypatch.setattr(workflow, "NOTIFY_BASE_URL", "https://hooks.example.test")
+    monkeypatch.setattr(workflow, "NOTIFY_CHANNEL", "ml-alerts")
+    monkeypatch.setattr(workflow, "NOTIFY_AUTHOR", "mlops-bot")
+    monkeypatch.setattr(workflow, "MAE_THRESHOLD", 3.0)
+    monkeypatch.setattr(workflow.requests, "post", fake_post)
+
+    workflow.notify.fn(old_mae=1.5, new_mae=2.0, promoted=False)
+    assert len(sent) == 1
+    assert "kept in production" in sent[0][1]["content"]
+
+    workflow.notify.fn(old_mae=2.5, new_mae=1.8, promoted=True)
+    assert len(sent) == 2
+    assert "promoted to production" in sent[1][1]["content"]
+
+
+def test_notify_is_noop_without_webhook(monkeypatch):
+    monkeypatch.setattr(workflow, "NOTIFY_BASE_URL", None)
+    monkeypatch.setattr(workflow, "NOTIFY_CHANNEL", None)
+    assert workflow.notify.fn(old_mae=None, new_mae=2.0, promoted=False) is None

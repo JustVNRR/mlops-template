@@ -70,12 +70,13 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 │           ├── data.py        #     loading, cleaning, persistence
 │           ├── preprocessor.py#    scikit-learn transformations
 │           ├── model.py       #     build / train / evaluate
-│           ├── registry.py    #     model lifecycle (local{% if with_mlflow %}, MLflow{% endif %})
+│           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_mlflow %}, MLflow{% endif %})
 │           └── encoders.py    #     a place for your custom encoders
 ├── make/                      # Makefile targets, grouped by domain
 ├── tests/
 │   ├── api/                   #   the validation tiers (local{% if with_gcp %}, cloud{% endif %}, docker)
-│   ├── ml_logic/              #   unit tests of the pipeline
+{% if with_prefect %}│   ├── interface/             #   orchestration workflow tests
+{% endif %}│   ├── ml_logic/              #   unit tests of the pipeline
 │   └── infrastructure/        #   environment checks
 ├── notebooks/                 # exploration + API usage
 ├── models/                    # local registry (git-ignored)
@@ -104,6 +105,7 @@ commented contract). The variables that matter at startup:
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
 {% if with_prefect %}| `MAE_THRESHOLD` | `3.0` | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
+| `MODEL_RELOAD_TOKEN` | — | Token required in `X-Admin-Token` to enable `PUT /model` |
 {% if with_gcp %}| `GCP_*`, `BUCKET_NAME` | — | Only needed for the cloud |
 {% endif %}
 
@@ -126,9 +128,11 @@ make run_pred          # predict on a sample
 make run_pipeline      # all four in a row
 ```
 
-Models and metrics land in `models/` (JSON for metrics, pickle for models). The
+Models and metrics land in `models/` (JSON for metrics and `.meta.json`
+provenance manifests, `.joblib` for models with SHA-256 integrity checks). The
 **most recent model** is always the one being served, chosen by modification
-time.
+time. Processed datasets are stored as Parquet (`data/processed/processed.parquet`)
+so declared dtypes survive across steps.
 
 ### The demonstration dataset
 
@@ -143,9 +147,10 @@ recovers them, rather than merely returning a number.
 {% if with_prefect %}### Orchestration (Prefect)
 
 `make run_workflow` runs the full cycle: data preparation, evaluation of the
-model in production, retraining, promotion if the new model does better, and a
-notification. Set `EVALUATION_START_DATE` in `.env` to define the evaluation
-period.
+model in production on the holdout split, retraining on the same split, promotion
+only if the new model meets `MAE_THRESHOLD` and beats the champion, and a
+notification matching the outcome. Set `EVALUATION_START_DATE` in `.env` to
+define the evaluation period.
 
 ---
 {% endif %}
@@ -159,9 +164,9 @@ make run_local_api
 | Route | Description |
 |---|---|
 | `GET /` | Service health |
-| `GET /model` | State of the loaded model, and the cause of failure if any |
-| `PUT /model` | Hot-swaps the model, with no service restart |
-| `GET /predict` | Prediction for one row (query parameters) |
+| `GET /model` | State and provenance metadata of the loaded model, and failure cause if any |
+| `PUT /model` | Hot-swaps the model with no restart (requires `MODEL_RELOAD_TOKEN` and `X-Admin-Token`) |
+| `POST /predict` | Prediction for one row (JSON body) |
 | `POST /predict_batch` | Prediction for a list of rows |
 
 Interactive documentation: <http://127.0.0.1:8000/docs>.
@@ -314,9 +319,9 @@ it is a **renaming plus a data source**, not a rewrite.
    hyperparameters.
 6. **`api/schemas.py`** — align the input contract with your features. This file
    restates the schema by hand, so keep the two in step.
-7. **`ml_logic/registry.py`** — {% if with_mlflow or with_gcp %}implement the loading path for
-   {% if with_mlflow and with_gcp %}MLflow or GCS{% elif with_mlflow %}MLflow{% else %}GCS{% endif %}, if you want to move beyond
-   the local registry.{% else %}extend the local registry with the tracking service of your
+7. **`ml_logic/registry.py`** — {% if with_mlflow or with_gcp %}switch `MODEL_TARGET` to
+   {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow %}`mlflow`{% else %}`gcs`{% endif %} in `.env` once your
+   remote registry is configured.{% else %}extend the local registry with the tracking service of your
    choice.{% endif %}
 8. **Swagger documentation** — the API title and description live in
    `api/fast.py`.
