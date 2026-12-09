@@ -6,6 +6,7 @@ import pandas as pd
 {% endif %}from loguru import logger
 
 from {{ package_name }}.ml_logic.demo_data import generate_demo_data
+from {{ package_name }}.ml_logic.schema import validate_processed_data
 from {{ package_name }}.params import (
     ALL_FEATURES,
 {% if with_gcp %}    BQ_DATASET,
@@ -163,7 +164,7 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
     removed = initial_rows - len(df)
     logger.info(f"Data cleaned: {len(df)} rows kept, {removed} removed")
 
-    return df.reset_index(drop=True)
+    return validate_processed_data(df.reset_index(drop=True))
 
 
 # ==============================================================================

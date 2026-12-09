@@ -2,6 +2,7 @@
 # CLOUD RUN COMMANDS
 # ==============================================================================
 
+# Note: for production CD, prefer .github/workflows/deploy.yml (immutable SHA tags).
 cloudrun_deploy: ## Deploy the container to Google Cloud Run
 	$(call check_vars, GAR_IMAGE GCP_REGION GCP_PROJECT ARTIFACTSREPO CLOUDRUN_MEMORY)
 	$(call confirm_action, Deploy to Cloud Run, GAR_IMAGE GCP_REGION GCP_PROJECT ARTIFACTSREPO CLOUDRUN_MEMORY)
@@ -11,6 +12,7 @@ cloudrun_deploy: ## Deploy the container to Google Cloud Run
 		--memory $(CLOUDRUN_MEMORY) \
 		--region $(GCP_REGION) \
 		--project $(GCP_PROJECT) \
+		--set-env-vars "LOG_FORMAT=json,MODEL_TARGET=$(or $(MODEL_TARGET),local)" \
 		--allow-unauthenticated
 
 cloudrun_list: ## List all active Cloud Run services in the project

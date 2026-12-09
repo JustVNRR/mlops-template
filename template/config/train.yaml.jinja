@@ -1,0 +1,14 @@
+# ==============================================================================
+# 🧪 VERSIONED EXPERIMENT & PIPELINE CONFIGURATION
+# ==============================================================================
+# Tracked in git so model hyperparameters, splits and quality gates evolve with
+# the code. Secrets and environment-specific settings belong in `.env`.
+data:
+  split_ratio: 0.2
+  random_state: 42
+
+model:
+  alpha: 1.0
+
+evaluation:
+  mae_threshold: 3.0

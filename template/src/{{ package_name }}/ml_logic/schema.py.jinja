@@ -1,0 +1,106 @@
+import pandas as pd
+import pandera.pandas as pa
+
+from {{ package_name }}.params import DTYPES_RAW, TARGET_COLUMN
+
+# ==============================================================================
+# 📐 SINGLE SOURCE OF TRUTH FOR FEATURE CONSTRAINTS
+# ==============================================================================
+# Shared by Pandera (training/batch data validation) and Pydantic (API contract).
+FEATURE_BOUNDS: dict[str, dict[str, float | int]] = {
+    "numeric_feature_1": {"gt": 0.0, "le": 1_000.0},
+    "numeric_feature_2": {"ge": 1, "le": 8},
+    "numeric_feature_3": {"ge": 0, "le": 23},
+}
+
+FEATURES_SCHEMA = pa.DataFrameSchema(
+    columns={
+        "numeric_feature_1": pa.Column(
+            float,
+            checks=[
+                pa.Check.gt(FEATURE_BOUNDS["numeric_feature_1"]["gt"]),
+                pa.Check.le(FEATURE_BOUNDS["numeric_feature_1"]["le"]),
+            ],
+            nullable=False,
+            coerce=True,
+        ),
+        "numeric_feature_2": pa.Column(
+            int,
+            checks=pa.Check.in_range(
+                FEATURE_BOUNDS["numeric_feature_2"]["ge"],
+                FEATURE_BOUNDS["numeric_feature_2"]["le"],
+            ),
+            nullable=False,
+            coerce=True,
+        ),
+        "numeric_feature_3": pa.Column(
+            int,
+            checks=pa.Check.in_range(
+                FEATURE_BOUNDS["numeric_feature_3"]["ge"],
+                FEATURE_BOUNDS["numeric_feature_3"]["le"],
+            ),
+            nullable=False,
+            coerce=True,
+        ),
+        "categorical_feature_1": pa.Column(
+            str,
+            nullable=False,
+            coerce=True,
+        ),
+    },
+    strict=False,
+)
+
+PROCESSED_DATA_SCHEMA = pa.DataFrameSchema(
+    columns={
+        "numeric_feature_1": pa.Column(
+            DTYPES_RAW["numeric_feature_1"],
+            checks=[
+                pa.Check.gt(FEATURE_BOUNDS["numeric_feature_1"]["gt"]),
+                pa.Check.le(FEATURE_BOUNDS["numeric_feature_1"]["le"]),
+            ],
+            nullable=False,
+            coerce=True,
+        ),
+        "numeric_feature_2": pa.Column(
+            DTYPES_RAW["numeric_feature_2"],
+            checks=pa.Check.in_range(
+                FEATURE_BOUNDS["numeric_feature_2"]["ge"],
+                FEATURE_BOUNDS["numeric_feature_2"]["le"],
+            ),
+            nullable=False,
+            coerce=True,
+        ),
+        "numeric_feature_3": pa.Column(
+            DTYPES_RAW["numeric_feature_3"],
+            checks=pa.Check.in_range(
+                FEATURE_BOUNDS["numeric_feature_3"]["ge"],
+                FEATURE_BOUNDS["numeric_feature_3"]["le"],
+            ),
+            nullable=False,
+            coerce=True,
+        ),
+        "categorical_feature_1": pa.Column(
+            DTYPES_RAW["categorical_feature_1"],
+            nullable=False,
+            coerce=True,
+        ),
+        TARGET_COLUMN: pa.Column(
+            DTYPES_RAW[TARGET_COLUMN],
+            checks=pa.Check.gt(0),
+            nullable=False,
+            coerce=True,
+        ),
+    },
+    strict=False,
+)
+
+
+def validate_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate raw feature columns and domain bounds with Pandera."""
+    return FEATURES_SCHEMA.validate(df, lazy=True)
+
+
+def validate_processed_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate processed training/evaluation dataset against the declared contract."""
+    return PROCESSED_DATA_SCHEMA.validate(df, lazy=True)

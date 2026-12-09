@@ -48,7 +48,7 @@ the generated `README.md`.
 | `author_email` | **required**, refused unless it looks like an address | `pyproject.toml` |
 | `license` | `Proprietary` by default | `pyproject.toml`, and the `LICENSE` file |
 | `copyright_holder` | the author — asked only for an open license | `LICENSE` |
-| `modules` | all three by default | which optional building blocks the project gets |
+| `modules` | all four by default | which optional building blocks the project gets |
 
 The required ones have a `placeholder` and no `default`: the field shows an
 example in grey, and the question comes back until something is typed. A
@@ -98,12 +98,13 @@ sections simply are not there — not commented out, absent.
 
 | Block | What it brings | Unticked, the project loses |
 |---|---|---|
-| `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry | `make/{gcp,bigquery,vm,cloudrun,artifact_registry}.mk`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
+| `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry}.mk`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
 | `mlflow` | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
 | `prefect` | orchestration of the full retraining cycle | `interface/workflow.py` in its entirety, `tests/interface/test_workflow.py`, `make run_workflow` |
+| `monitoring` | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
 
 Every combination the questions allow is meant to work, and
-`tests/test_project.py` tries all eight of them.
+`tests/test_project.py` tries all sixteen of them.
 
 The container is deliberately **not** on that list. `Dockerfile`,
 `docker-compose.yml`, `make/docker.mk` and the container tier of the API tests
@@ -156,11 +157,7 @@ package and nothing to run. Everything a generated project receives lives under
 └── template/       # everything the generated project receives, verbatim
 ```
 
-`copier.yml` holds no configuration of its own. It is an index of YAML
-documents, one `!include` each, and Copier merges them in order. The split
-follows the file's four concerns: `settings.yml` (what is rendered, what is
-excluded, what the project owns), `messages.yml` (the four moments Copier talks
-to the user), `questions.yml` and `flags.yml`. Two rules come with it:
+The repository splits into four concerns: `settings.yml`, `messages.yml`, `questions.yml` and `flags.yml`. Two rules come with it:
 
 - **A key starting with `_` is a setting; anything else is a question.** That is
   Copier's own rule, not ours, and it is what makes the four sections
@@ -204,7 +201,7 @@ to the user), `questions.yml` and `flags.yml`. Two rules come with it:
    either character, so they are injected as they are.
 
 5. **A condition tests a computed flag, never the answer list.** `{% if with_gcp %}`
-   rather than `{% if 'gcp' in modules %}`; the three flags are derived in
+   rather than `{% if 'gcp' in modules %}`; the four flags are derived in
    `copier/flags.yml`. The two are not interchangeable — `modules` is what was
    ticked, the flags are what the project is built with, and they part company
    the moment one block implies another. None does today, which is why each

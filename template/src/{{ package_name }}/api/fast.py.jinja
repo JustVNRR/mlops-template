@@ -1,12 +1,17 @@
 import secrets
+import time
+import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 import pandas as pd
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
+from {{ package_name }}.api.prediction_logger import log_predictions
 from {{ package_name }}.api.schemas import (
     BatchPredictionResponse,
     ModelFeatures,
@@ -14,6 +19,24 @@ from {{ package_name }}.api.schemas import (
 )
 from {{ package_name }}.ml_logic.registry import DEFAULT_ALIAS, load_model, load_model_metadata
 from {{ package_name }}.params import MODEL_RELOAD_TOKEN
+
+# ==============================================================================
+# 📈 PROMETHEUS METRICS
+# ==============================================================================
+PREDICTIONS_TOTAL = Counter(
+    "ml_predictions_total",
+    "Total number of prediction requests served",
+    ["endpoint", "status"],
+)
+PREDICTION_LATENCY = Histogram(
+    "ml_prediction_latency_seconds",
+    "Prediction inference latency in seconds",
+    ["endpoint"],
+)
+MODEL_LOADED_GAUGE = Gauge(
+    "ml_model_loaded",
+    "Whether a model is currently loaded in memory (1 = ready, 0 = unavailable)",
+)
 
 
 # ==============================================================================
@@ -24,10 +47,8 @@ async def lifespan(app: FastAPI):
     """
     Load the model at startup, without letting that startup fail.
 
-    The API must start even with no trained model: `/predict` then answers 503
-    with the exact cause, while every other route stays reachable. That is what
-    keeps the service deployable and testable independently of training.
-    `app.state.model_error` holds the failure message for diagnosis.
+    The API must start even with no trained model: `/predict` and `/health/ready`
+    then answer 503 with the exact cause, while `/health/live` stays reachable.
     """
     app.state.model = None
     app.state.model_metadata = None
@@ -42,6 +63,8 @@ async def lifespan(app: FastAPI):
         app.state.model_metadata = None
         app.state.model_error = f"{type(error).__name__}: {error}"
 
+    MODEL_LOADED_GAUGE.set(1 if app.state.model is not None else 0)
+
     if app.state.model is None:
         logger.warning(
             "No model loaded: /predict will answer 503 - train one (`make run_train`) or reload it through PUT /model"
@@ -53,6 +76,7 @@ async def lifespan(app: FastAPI):
 
     app.state.model = None
     app.state.model_metadata = None
+    MODEL_LOADED_GAUGE.set(0)
 
 
 app = FastAPI(
@@ -77,9 +101,24 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    """Propagate or generate an `X-Request-ID` correlation identifier."""
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
 # ==============================================================================
-# 🔌 DEPENDENCIES
+# 🔌 DEPENDENCIES & HELPERS
 # ==============================================================================
+def _model_version(request: Request) -> str | None:
+    metadata = getattr(request.app.state, "model_metadata", None) or {}
+    return metadata.get("version") or metadata.get("model_file")
+
+
 def get_model(request: Request) -> Any:
     """
     Fetch the loaded model, or reject the request cleanly.
@@ -98,7 +137,7 @@ def get_model(request: Request) -> Any:
 
 
 # ==============================================================================
-# 🩺 HEALTH
+# 🩺 HEALTH & METRICS
 # ==============================================================================
 @app.get("/favicon.ico", include_in_schema=False)
 async def favicon():
@@ -114,6 +153,29 @@ def root() -> dict:
     Root health-check endpoint.
     """
     return {"status": "ok", "message": "API is running"}
+
+
+@app.get("/health/live")
+def liveness() -> dict:
+    """Container liveness probe (200 as long as the ASGI process responds)."""
+    return {"status": "alive"}
+
+
+@app.get("/health/ready")
+def readiness(request: Request) -> dict:
+    """Readiness probe (200 only when a model is loaded in memory, 503 otherwise)."""
+    if getattr(request.app.state, "model", None) is None:
+        raise HTTPException(
+            status_code=503,
+            detail=getattr(request.app.state, "model_error", None) or "Model not loaded",
+        )
+    return {"status": "ready", "model_version": _model_version(request)}
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics() -> Response:
+    """Expose Prometheus metrics for scraping."""
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/model")
@@ -182,6 +244,7 @@ def update_model(
     request.app.state.model = new_model
     request.app.state.model_metadata = new_metadata
     request.app.state.model_error = None
+    MODEL_LOADED_GAUGE.set(1)
 
     return {
         "status": "success",
@@ -194,6 +257,7 @@ def update_model(
 # ==============================================================================
 @app.post("/predict", response_model=PredictionResponse)
 def predict(
+    request: Request,
     payload: ModelFeatures,
     model: Annotated[Any, Depends(get_model)],
 ) -> PredictionResponse:
@@ -202,19 +266,41 @@ def predict(
 
     The payload is validated by Pydantic BEFORE reaching the model: an
     incomplete or nonsensical request receives an explicit 422.
-
-    ⚠️ No call to preprocess_features() here: the model is a Pipeline that
-    already embeds the fitted preprocessor. Reapplying it by hand would use
-    different means and different categories than training did.
     """
-    X_pred = pd.DataFrame([payload.model_dump()])
-    y_pred = model.predict(X_pred)
+    start = time.perf_counter()
+    try:
+        features = payload.model_dump()
+        X_pred = pd.DataFrame([features])
+        prediction = float(model.predict(X_pred)[0])
+    except Exception:
+        PREDICTIONS_TOTAL.labels(endpoint="/predict", status="500").inc()
+        raise
 
-    return PredictionResponse(prediction=float(y_pred[0]))
+    latency_s = time.perf_counter() - start
+    PREDICTION_LATENCY.labels(endpoint="/predict").observe(latency_s)
+    PREDICTIONS_TOTAL.labels(endpoint="/predict", status="200").inc()
+
+    version = _model_version(request)
+    request_id = getattr(request.state, "request_id", None)
+    log_predictions(
+        [
+            {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "request_id": request_id,
+                "model_version": version,
+                "latency_ms": round(latency_s * 1000, 3),
+                "features": features,
+                "prediction": prediction,
+            }
+        ]
+    )
+
+    return PredictionResponse(prediction=prediction, model_version=version)
 
 
 @app.post("/predict_batch", response_model=BatchPredictionResponse)
 def predict_batch(
+    request: Request,
     inputs: list[ModelFeatures],
     model: Annotated[Any, Depends(get_model)],
 ) -> BatchPredictionResponse:
@@ -227,7 +313,35 @@ def predict_batch(
     if not inputs:
         raise HTTPException(status_code=422, detail="Empty batch: provide at least one row.")
 
-    X_pred = pd.DataFrame([item.model_dump() for item in inputs])
-    y_pred = model.predict(X_pred)
+    start = time.perf_counter()
+    try:
+        rows = [item.model_dump() for item in inputs]
+        X_pred = pd.DataFrame(rows)
+        predictions = [float(value) for value in model.predict(X_pred)]
+    except Exception:
+        PREDICTIONS_TOTAL.labels(endpoint="/predict_batch", status="500").inc()
+        raise
 
-    return BatchPredictionResponse(predictions=[float(value) for value in y_pred])
+    latency_s = time.perf_counter() - start
+    PREDICTION_LATENCY.labels(endpoint="/predict_batch").observe(latency_s)
+    PREDICTIONS_TOTAL.labels(endpoint="/predict_batch", status="200").inc()
+
+    version = _model_version(request)
+    request_id = getattr(request.state, "request_id", None)
+    now = datetime.now(UTC).isoformat()
+    latency_ms = round(latency_s * 1000, 3)
+    log_predictions(
+        [
+            {
+                "timestamp": now,
+                "request_id": request_id,
+                "model_version": version,
+                "latency_ms": latency_ms,
+                "features": features,
+                "prediction": pred,
+            }
+            for features, pred in zip(rows, predictions, strict=True)
+        ]
+    )
+
+    return BatchPredictionResponse(predictions=predictions, model_version=version)

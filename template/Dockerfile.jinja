@@ -28,9 +28,10 @@ ENV UV_COMPILE_BYTECODE=1 \
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# 4. Copy the source code, then install the project itself
-#    (--no-dev: production image, no pytest/ruff/ipykernel)
+# 4. Copy the config & source code, then install the project itself
+#    (--no-dev and no --all-extras: lean serving image without pytest/ruff/prefect/bigquery)
 #    src layout: the package lives under src/, mirroring the repository.
+COPY config config
 COPY src/{{ package_name }} src/{{ package_name }}
 RUN uv sync --frozen --no-dev
 

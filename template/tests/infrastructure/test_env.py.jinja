@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
+from {{ package_name }}.params import load_train_config
+
 # The .env lives at the PROJECT ROOT, not in the current directory: a test run
 # from a subdirectory must still find it.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -38,3 +40,9 @@ def test_critical_env_variables_are_set():
     for var in critical_vars:
         value = os.getenv(var)
         assert value, f"❌ '{var}' is empty in your .env file: fill it in."
+
+
+def test_load_train_config_has_expected_sections():
+    config = load_train_config()
+    assert {"data", "model", "evaluation"}.issubset(config.keys())
+    assert 0 < config["data"]["split_ratio"] < 1

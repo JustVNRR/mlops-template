@@ -138,15 +138,18 @@ modules:
     Which optional building blocks do you want to include?
     (Space toggles, Enter confirms. Drop the ones you do not need)
 
-      gcp     → BigQuery, Cloud Storage, a training VM, Cloud Run deployment
-      mlflow  → Experiment tracking and model registry
-      prefect → Orchestration of the pipeline
+      gcp        → BigQuery, Cloud Storage, a training VM, Cloud Run deployment
+      mlflow     → Experiment tracking and model registry
+      prefect    → Orchestration of the pipeline
+      monitoring → Data drift detection (KS test + PSI) on prediction logs
 
   choices:
     - gcp
     - mlflow
     - prefect
+    - monitoring
   default:
     - gcp
     - mlflow
     - prefect
+    - monitoring

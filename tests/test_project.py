@@ -52,10 +52,17 @@ FILES_PER_MODULE = {
         "scripts/setup_vm.sh",
         "tests/infrastructure/test_gcp_setup.py",
         "tests/api/test_cloud_endpoints.py",
+        ".github/workflows/deploy.yml",
     ],
     "prefect": [
         f"src/{PACKAGE}/interface/workflow.py",
         "tests/interface/test_workflow.py",
+    ],
+    "monitoring": [
+        "make/monitoring.mk",
+        f"src/{PACKAGE}/monitoring/__init__.py",
+        f"src/{PACKAGE}/monitoring/drift.py",
+        "tests/monitoring/test_drift.py",
     ],
 }
 

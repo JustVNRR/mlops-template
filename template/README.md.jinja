@@ -34,7 +34,7 @@ and downloads the required interpreter.
 
 ```bash
 cp .env.sample .env            # defaults are fine to start with
-uv sync                        # creates .venv/ AND uv.lock
+uv sync --all-extras           # creates .venv/ AND uv.lock (serving + training deps)
 
 make run_pipeline              # preprocess -> train -> evaluate -> predict
 make run_local_api             # the API starts on http://127.0.0.1:8000
@@ -55,19 +55,25 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 
 ```
 .
+├── config/
+│   └── train.yaml             # versioned hyperparameters, split and quality gates
 ├── src/                       # src layout: only importable code lives here
 │   └── {{ package_name }}/        #   the Python package
-│       ├── params.py          #     configuration: schema, thresholds, env vars
-│       ├── logging_config.py  #     loguru: one stream, libraries included
+│       ├── params.py          #     typed env settings (pydantic-settings) + config loader
+│       ├── logging_config.py  #     loguru: console or JSON stream, libraries included
 │       ├── api/
-│       │   ├── fast.py        #     FastAPI application (lifespan, routes)
-│       │   └── schemas.py     #     Pydantic input/output contract
+│       │   ├── fast.py        #     FastAPI application (probes, metrics, routes)
+│       │   ├── prediction_logger.py # JSONL prediction audit logging
+│       │   └── schemas.py     #     Pydantic input/output contract (backed by schema.py)
 │       ├── interface/
 │       │   {% if with_prefect %}├{% else %}└{% endif %}── main.py        #     pipeline: preprocess / train / evaluate / pred
 {% if with_prefect %}│       │   └── workflow.py    #     Prefect orchestration
+{% endif %}{% if with_monitoring %}│       ├── monitoring/
+│       │   └── drift.py       #     data drift detection (KS test + PSI)
 {% endif %}│       └── ml_logic/
 │           ├── demo_data.py   #     the synthetic dataset (the ONLY domain file)
-│           ├── data.py        #     loading, cleaning, persistence
+│           ├── schema.py      #     Pandera data validation + shared feature bounds
+│           ├── data.py        #     loading, cleaning, Parquet persistence, split & hash
 │           ├── preprocessor.py#    scikit-learn transformations
 │           ├── model.py       #     build / train / evaluate
 │           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_mlflow %}, MLflow{% endif %})
@@ -76,16 +82,17 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 ├── tests/
 │   ├── api/                   #   the validation tiers (local{% if with_gcp %}, cloud{% endif %}, docker)
 {% if with_prefect %}│   ├── interface/             #   orchestration workflow tests
+{% endif %}{% if with_monitoring %}│   ├── monitoring/            #   data drift tests
 {% endif %}│   ├── ml_logic/              #   unit tests of the pipeline
 │   └── infrastructure/        #   environment checks
 ├── notebooks/                 # exploration + API usage
 ├── models/                    # local registry (git-ignored)
 {% if with_gcp %}├── scripts/                   # VM provisioning
 {% endif %}
-├── Dockerfile                 # the API image
+├── Dockerfile                 # lean serving API image (excludes training extras)
 ├── docker-compose.yml         # local container, hot-reloaded
-├── .github/workflows/       # CI: lint, tests, Docker build
-├── pyproject.toml             # dependencies, ruff, pytest
+├── .github/workflows/       # CI: lint, tests, Docker build{% if with_gcp %} + CD deploy{% endif %}
+├── pyproject.toml             # dependencies (serving + [training]), ruff, pytest
 └── uv.lock                    # locked versions (generated, committed)
 ```
 
@@ -103,8 +110,10 @@ commented contract). The variables that matter at startup:
 | `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
 | `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% endif %} |
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
-{% if with_prefect %}| `MAE_THRESHOLD` | `3.0` | Quality bar below which a model gets promoted |
+{% if with_prefect %}| `MAE_THRESHOLD` | `config/train.yaml` (`3.0`) | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
+| `LOG_FORMAT` | `console` | `console` (human-readable) or `json` (structured for Cloud Run) |
+| `PREDICTION_LOG_ENABLED` | `true` | Record inference requests to `data/predictions/predictions.jsonl` |
 | `MODEL_RELOAD_TOKEN` | — | Token required in `X-Admin-Token` to enable `PUT /model` |
 {% if with_gcp %}| `GCP_*`, `BUCKET_NAME` | — | Only needed for the cloud |
 {% endif %}
@@ -155,6 +164,19 @@ define the evaluation period.
 ---
 {% endif %}
 
+{% if with_monitoring %}### Monitoring (Data Drift)
+
+```bash
+make run_drift_report
+```
+
+Compares live feature inputs recorded in `data/predictions/predictions.jsonl`
+against `data/processed/processed.parquet` using Kolmogorov-Smirnov tests and
+Population Stability Index (PSI), writing `reports/drift_report.json`.
+
+---
+{% endif %}
+
 ## 🌐 The API
 
 ```bash
@@ -164,9 +186,12 @@ make run_local_api
 | Route | Description |
 |---|---|
 | `GET /` | Service health |
+| `GET /health/live` | Liveness probe (`200` while the process responds) |
+| `GET /health/ready` | Readiness probe (`200` when a model is loaded, `503` otherwise) |
+| `GET /metrics` | Prometheus metrics (`ml_predictions_total`, `ml_prediction_latency_seconds`, `ml_model_loaded`) |
 | `GET /model` | State and provenance metadata of the loaded model, and failure cause if any |
 | `PUT /model` | Hot-swaps the model with no restart (requires `MODEL_RELOAD_TOKEN` and `X-Admin-Token`) |
-| `POST /predict` | Prediction for one row (JSON body) |
+| `POST /predict` | Prediction for one row (JSON body, returns `prediction` and `model_version`) |
 | `POST /predict_batch` | Prediction for a list of rows |
 
 Interactive documentation: <http://127.0.0.1:8000/docs>.
@@ -256,6 +281,8 @@ make cloudrun_url               # fetch the URL for SERVICE_URL
 | `ci.yml` | **Lint** | `ruff check` + `ruff format --check` |
 | `ci.yml` | **Tests** | The tests, with no secrets (the `.env` is recreated from `.env.sample`) |
 | `docker.yml` | **Docker** | The image builds **and** the API actually answers inside the container |
+{% if with_gcp %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via WIF, deploys to Cloud Run and runs smoke tests |
+{% endif %}
 
 The Docker workflow is the only place where the `Dockerfile` is validated
 automatically — handy when the container tier of the API tests is not run
@@ -317,8 +344,9 @@ it is a **renaming plus a data source**, not a rewrite.
 5. **`ml_logic/model.py`** — replace `Ridge` with your own estimator. The rest
    of the pipeline does not change: `train(**model_params)` forwards the
    hyperparameters.
-6. **`api/schemas.py`** — align the input contract with your features. This file
-   restates the schema by hand, so keep the two in step.
+6. **`ml_logic/schema.py` & `api/schemas.py`** — update `FEATURE_BOUNDS` and
+   Pandera schemas in `ml_logic/schema.py`, then align `ModelFeatures` fields in
+   `api/schemas.py`. Both share `FEATURE_BOUNDS` as their single source of truth.
 7. **`ml_logic/registry.py`** — {% if with_mlflow or with_gcp %}switch `MODEL_TARGET` to
    {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow %}`mlflow`{% else %}`gcs`{% endif %} in `.env` once your
    remote registry is configured.{% else %}extend the local registry with the tracking service of your

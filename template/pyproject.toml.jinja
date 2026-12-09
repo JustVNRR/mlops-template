@@ -26,33 +26,37 @@ dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.30",
   "pydantic>=2.7",
+  "pydantic-settings>=2.4",
 
-  # --- Data handling ---
+  # --- Data & inference ---
   "pandas>=2.2",
   "numpy>=1.26",
   "scikit-learn>=1.5",
   "joblib>=1.4",
   "pyarrow>=16.0",
-{% if with_gcp %}  # Required for pandas <-> BigQuery interop (load_table_from_dataframe
-  # and result.to_dataframe). Without it, the BQ calls fail at runtime.
-  "db-dtypes>=1.2",
-
-  # --- Google Cloud ---
-  "google-cloud-bigquery>=3.25",
+  "pandera>=0.20",
+{% if with_gcp %}  # --- Remote model registry (GCS) ---
   "google-cloud-storage>=2.17",
+{% endif %}{% if with_mlflow %}  # --- Model lifecycle (MLflow) ---
+  "mlflow>=2.14",
 {% endif %}
+  # --- Observability & utilities ---
+  "pyyaml>=6.0",
+  "python-dotenv>=1.0",
+  "loguru>=0.7",
+  "prometheus-client>=0.20",
+]
 
-  # --- Model lifecycle ---
-{% if with_mlflow %}  "mlflow>=2.14",
+# TRAINING & ORCHESTRATION extras (excluded from the lean serving Docker image).
+[project.optional-dependencies]
+training = [
+{% if with_gcp %}  "google-cloud-bigquery>=3.25",
+  "db-dtypes>=1.2",
 {% endif %}{% if with_prefect %}  "prefect>=2.19",
   "python-dateutil>=2.9",   # relativedelta, for the dates the flow computes
-{% endif %}
-
-  # --- Utilities ---
-  "python-dotenv>=1.0",
-  "loguru>=0.7",       # logging: replaces both print() and colorama
   "requests>=2.32",
-]
+{% endif %}{% if with_monitoring %}  "scipy>=1.13",
+{% endif %}]
 
 # DEVELOPMENT dependencies (PEP 735).
 # `uv sync` installs them by default; `uv sync --no-dev` excludes them

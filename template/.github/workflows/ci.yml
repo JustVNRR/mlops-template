@@ -32,7 +32,7 @@ jobs:
       # ⚠️ It also fails when uv.lock is MISSING. Run `uv sync` once and commit
       #    the lock it generates.
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --all-extras
 
       - name: Lint
         run: uv run ruff check .
@@ -55,7 +55,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --frozen
+        run: uv sync --frozen --all-extras
 
       # The .env is git-ignored, hence absent from a runner: start from the
       # template, exactly as a new user would. Every variable has a default, and

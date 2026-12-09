@@ -1,0 +1,31 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from loguru import logger
+
+from {{ package_name }}.params import PREDICTION_LOG_ENABLED, PREDICTION_LOG_PATH
+
+
+def log_predictions(
+    records: list[dict[str, Any]],
+    path: Path | None = None,
+    enabled: bool | None = None,
+) -> None:
+    """
+    Append prediction records as JSON Lines for auditability and drift monitoring.
+
+    I/O failures are logged as warnings so logging never takes down inference.
+    """
+    is_enabled = PREDICTION_LOG_ENABLED if enabled is None else enabled
+    if not is_enabled or not records:
+        return
+
+    target_path = path or PREDICTION_LOG_PATH
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(target_path, "a", encoding="utf-8") as handle:
+            for record in records:
+                handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as error:
+        logger.warning(f"Failed to write prediction log to {target_path}: {error}")

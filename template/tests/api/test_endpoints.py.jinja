@@ -1,7 +1,9 @@
+import json
+
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from {{ package_name }}.api import fast
+from {{ package_name }}.api import fast, prediction_logger
 from {{ package_name }}.api.fast import app
 from {{ package_name }}.ml_logic import registry
 from {{ package_name }}.ml_logic.data import clean_data
@@ -26,8 +28,7 @@ async def client(tmp_path, monkeypatch):
     """
     HTTP client wired to the ASGI app, with a model trained on the fly.
 
-    1. The registry is redirected to a temporary directory: the test neither
-       depends on a prior `make run_train` nor pollutes the real registry.
+    1. The registry and prediction log are redirected to a temporary directory.
     2. The model is trained here (a few hundred rows, a few milliseconds), which
        keeps the suite self-contained and therefore runnable in CI.
     3. The `lifespan` is run EXPLICITLY: `ASGITransport` does not trigger startup
@@ -36,6 +37,8 @@ async def client(tmp_path, monkeypatch):
     """
     monkeypatch.setattr(registry, "MODEL_TARGET", "local")
     monkeypatch.setattr(registry, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(prediction_logger, "PREDICTION_LOG_PATH", tmp_path / "predictions.jsonl")
+    monkeypatch.setattr(prediction_logger, "PREDICTION_LOG_ENABLED", True)
 
     data = clean_data(generate_demo_data(200))
     model = build_model()
@@ -49,7 +52,7 @@ async def client(tmp_path, monkeypatch):
 
 
 # ==============================================================================
-# HEALTH & LIFECYCLE
+# HEALTH, PROBES, METRICS & LIFECYCLE
 # ==============================================================================
 
 
@@ -57,12 +60,28 @@ async def test_root_is_up(client):
     response = await client.get("/")
 
     assert response.status_code == 200
+    assert "X-Request-ID" in response.headers
 
 
 async def test_root_reports_the_service_is_up(client):
     response = await client.get("/")
 
     assert response.json() == {"status": "ok", "message": "API is running"}
+
+
+async def test_health_probes_and_metrics(client):
+    live = await client.get("/health/live")
+    assert live.status_code == 200
+    assert live.json() == {"status": "alive"}
+
+    ready = await client.get("/health/ready")
+    assert ready.status_code == 200
+    assert ready.json()["status"] == "ready"
+    assert ready.json()["model_version"].endswith(".joblib")
+
+    metrics = await client.get("/metrics")
+    assert metrics.status_code == 200
+    assert "ml_model_loaded" in metrics.text
 
 
 async def test_model_reports_being_loaded_with_metadata(client):
@@ -80,16 +99,18 @@ async def test_model_reports_being_loaded_with_metadata(client):
     assert "saved_at" in body["model_metadata"]
 
 
-async def test_predict_returns_503_when_no_model_loaded(tmp_path, monkeypatch):
+async def test_predict_and_readiness_return_503_when_no_model_loaded(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "MODEL_TARGET", "local")
     monkeypatch.setattr(registry, "MODELS_DIR", tmp_path / "empty_models")
 
     async with app.router.lifespan_context(app):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as http_client:
-            response = await http_client.post("/predict", json=TEST_PARAMS)
+            predict_resp = await http_client.post("/predict", json=TEST_PARAMS)
+            ready_resp = await http_client.get("/health/ready")
 
-    assert response.status_code == 503
+    assert predict_resp.status_code == 503
+    assert ready_resp.status_code == 503
 
 
 async def test_put_model_disabled_when_token_unset(client, monkeypatch):
@@ -135,10 +156,20 @@ async def test_predict_is_dict(client):
     assert isinstance(response.json(), dict)
 
 
-async def test_predict_has_expected_key(client):
-    response = await client.post("/predict", json=TEST_PARAMS)
+async def test_predict_has_expected_keys_and_logs_record(client, tmp_path):
+    response = await client.post("/predict", json=TEST_PARAMS, headers={"X-Request-ID": "req-123"})
 
-    assert EXPECTED_PREDICT_KEY in response.json(), f"Key '{EXPECTED_PREDICT_KEY}' missing from the response"
+    body = response.json()
+    assert EXPECTED_PREDICT_KEY in body
+    assert body["model_version"].endswith(".joblib")
+    assert response.headers["X-Request-ID"] == "req-123"
+
+    log_lines = (tmp_path / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(log_lines) == 1
+    logged = json.loads(log_lines[0])
+    assert logged["request_id"] == "req-123"
+    assert logged["features"] == TEST_PARAMS
+    assert logged["prediction"] == body["prediction"]
 
 
 async def test_predict_val_is_float(client):
@@ -177,7 +208,9 @@ async def test_predict_batch_returns_one_value_per_input(client):
     response = await client.post("/predict_batch", json=payload)
 
     assert response.status_code == 200
-    assert len(response.json()["predictions"]) == len(payload)
+    body = response.json()
+    assert len(body["predictions"]) == len(payload)
+    assert body["model_version"].endswith(".joblib")
 
 
 async def test_predict_batch_rejects_empty_payload(client):

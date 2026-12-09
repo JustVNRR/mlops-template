@@ -8,7 +8,7 @@ local_setup: ## Create the local environment with uv (Python + dependencies)
 		exit 1; \
 	fi
 	@echo "📦 Syncing the environment with uv (installs the pinned Python if needed)..."
-	uv sync
+	uv sync --all-extras
 	@echo "✅ Local setup complete!"
 	@echo "👉 Prefix your commands with 'uv run' (e.g. 'uv run pytest'), or activate the venv:"
 	@echo "   source .venv/bin/activate"

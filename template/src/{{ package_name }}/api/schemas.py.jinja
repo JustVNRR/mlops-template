@@ -1,14 +1,14 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+from {{ package_name }}.ml_logic.schema import FEATURE_BOUNDS
 from {{ package_name }}.params import TARGET_COLUMN
 
 # ==============================================================================
 # 📥 INPUTS
 # ==============================================================================
-# This schema mirrors the features the model expects (see NUMERIC_FEATURES and
-# CATEGORICAL_FEATURES in params.py). It is what protects the API: an incomplete
-# or nonsensical request is rejected with a 422 and a precise message, BEFORE it
-# ever reaches the model.
+# This schema mirrors the features the model expects (see params.py and
+# ml_logic/schema.py). Constraints come from FEATURE_BOUNDS so Pandera and
+# FastAPI share a single source of truth.
 
 
 class ModelFeatures(BaseModel):
@@ -20,9 +20,24 @@ class ModelFeatures(BaseModel):
     on its own, before any inference runs.
     """
 
-    numeric_feature_1: float = Field(..., gt=0, le=1_000, description="First numeric feature")
-    numeric_feature_2: int = Field(..., ge=1, le=8, description="Second numeric feature")
-    numeric_feature_3: int = Field(..., ge=0, le=23, description="Third numeric feature")
+    numeric_feature_1: float = Field(
+        ...,
+        gt=FEATURE_BOUNDS["numeric_feature_1"]["gt"],
+        le=FEATURE_BOUNDS["numeric_feature_1"]["le"],
+        description="First numeric feature",
+    )
+    numeric_feature_2: int = Field(
+        ...,
+        ge=FEATURE_BOUNDS["numeric_feature_2"]["ge"],
+        le=FEATURE_BOUNDS["numeric_feature_2"]["le"],
+        description="Second numeric feature",
+    )
+    numeric_feature_3: int = Field(
+        ...,
+        ge=FEATURE_BOUNDS["numeric_feature_3"]["ge"],
+        le=FEATURE_BOUNDS["numeric_feature_3"]["le"],
+        description="Third numeric feature",
+    )
     categorical_feature_1: str = Field(..., description="Value of the categorical feature")
 
     model_config = ConfigDict(
@@ -54,9 +69,11 @@ class PredictionResponse(BaseModel):
     # The target name is surfaced in the description, so the generated OpenAPI
     # schema stays in step with params.TARGET_COLUMN.
     prediction: float = Field(..., description=f"Predicted value of {TARGET_COLUMN}")
+    model_version: str | None = Field(default=None, description="Identifier/version of the serving model")
 
 
 class BatchPredictionResponse(BaseModel):
     """Predictions for a batch of rows, in the order of the request."""
 
     predictions: list[float] = Field(..., description="Predicted values, in the order of the inputs")
+    model_version: str | None = Field(default=None, description="Identifier/version of the serving model")

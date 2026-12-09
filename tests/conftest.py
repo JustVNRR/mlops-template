@@ -22,7 +22,7 @@ PACKAGE = BASE_ANSWERS["package_name"]
 
 # The blocks the `modules` question offers. The container is not among them: it
 # is in every project, whatever is ticked.
-MODULES = ["gcp", "mlflow", "prefect"]
+MODULES = ["gcp", "mlflow", "prefect", "monitoring"]
 
 
 @pytest.fixture

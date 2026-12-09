@@ -97,7 +97,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ runner.temp }}/generated
-        run: uv sync
+        run: uv sync --all-extras
 
       - name: Lint
         working-directory: ${{ runner.temp }}/generated
@@ -130,7 +130,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ runner.temp }}/generated
-        run: uv sync
+        run: uv sync --all-extras
 
       - name: Create .env from the template
         working-directory: ${{ runner.temp }}/generated
@@ -179,7 +179,7 @@ jobs:
       # is not shipped, it is generated. This is exactly what a new user does.
       - name: Install dependencies
         working-directory: ${{ runner.temp }}/generated
-        run: uv sync
+        run: uv sync --all-extras
 
       - name: Build the production image
         working-directory: ${{ runner.temp }}/generated
@@ -258,11 +258,15 @@ jobs:
         run: |
           for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
                    make/artifact_registry.mk \
+                   make/monitoring.mk \
                    scripts/setup_vm.sh \
                    tests/infrastructure/test_gcp_setup.py \
                    tests/api/test_cloud_endpoints.py \
+                   .github/workflows/deploy.yml \
                    src/minimal_project/interface/workflow.py \
-                   tests/interface/test_workflow.py ; do
+                   tests/interface/test_workflow.py \
+                   src/minimal_project/monitoring/drift.py \
+                   tests/monitoring/test_drift.py ; do
             if [ -e "$f" ]; then echo "❌ $f should have been excluded"; exit 1; fi
           done
 
@@ -276,13 +280,13 @@ jobs:
 
           # A surviving import only shows up at runtime, on someone else's
           # machine: check for it here.
-          if grep -rn "google\.cloud\|import mlflow\|prefect" src/ tests/ ; then
+          if grep -rn "google\.cloud\|import mlflow\|prefect\|\.monitoring" src/ tests/ ; then
             echo "❌ a source file still imports an optional package"
             exit 1
           fi
 
           for f in README.md .env.sample .gitignore .dockerignore .github ; do
-            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect" "$f" ; then
+            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect\|monitoring\|drift" "$f" ; then
               echo "❌ $f still mentions an optional building block"
               exit 1
             fi
@@ -306,7 +310,7 @@ jobs:
 
       - name: Install dependencies
         working-directory: ${{ runner.temp }}/minimal
-        run: uv sync
+        run: uv sync --all-extras
 
       - name: Create .env from the template
         working-directory: ${{ runner.temp }}/minimal

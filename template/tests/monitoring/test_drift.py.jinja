@@ -1,0 +1,70 @@
+import json
+
+import pandas as pd
+
+from {{ package_name }}.ml_logic.data import save_processed_data
+from {{ package_name }}.ml_logic.demo_data import generate_demo_data
+from {{ package_name }}.monitoring.drift import detect_drift, run_drift_report
+
+
+def test_detect_drift_returns_false_for_same_distribution():
+    reference = generate_demo_data(500, seed=42)
+    current = generate_demo_data(500, seed=43)
+
+    report = detect_drift(reference, current)
+
+    assert report["drift_detected"] is False
+    assert report["drifted_features"] == []
+
+
+def test_detect_drift_flags_shifted_numeric_feature():
+    reference = generate_demo_data(300, seed=1)
+    current = generate_demo_data(300, seed=2)
+    current["numeric_feature_1"] = current["numeric_feature_1"] + 50.0
+
+    report = detect_drift(reference, current)
+
+    assert report["drift_detected"] is True
+    assert "numeric_feature_1" in report["drifted_features"]
+
+
+def test_detect_drift_flags_shifted_categorical_feature():
+    reference = generate_demo_data(300, seed=1)
+    current = generate_demo_data(300, seed=2)
+    current["categorical_feature_1"] = pd.Series(["z"] * len(current))
+
+    report = detect_drift(reference, current)
+
+    assert report["drift_detected"] is True
+    assert "categorical_feature_1" in report["drifted_features"]
+
+
+def test_run_drift_report_writes_json_report(tmp_path):
+    reference = generate_demo_data(200, seed=1)
+    ref_path = tmp_path / "processed.parquet"
+    save_processed_data(reference, path=ref_path)
+
+    current = generate_demo_data(150, seed=2)
+    pred_path = tmp_path / "predictions.jsonl"
+    lines = [
+        json.dumps(
+            {
+                "features": {
+                    "numeric_feature_1": float(row.numeric_feature_1),
+                    "numeric_feature_2": int(row.numeric_feature_2),
+                    "numeric_feature_3": int(row.numeric_feature_3),
+                    "categorical_feature_1": str(row.categorical_feature_1),
+                },
+                "prediction": 20.0,
+            }
+        )
+        for row in current.itertuples(index=False)
+    ]
+    pred_path.write_text("\n".join(lines), encoding="utf-8")
+
+    output_path = tmp_path / "reports" / "drift_report.json"
+    report = run_drift_report(reference_path=ref_path, predictions_path=pred_path, output_path=output_path)
+
+    assert output_path.is_file()
+    assert report["drift_detected"] is False
+    assert json.loads(output_path.read_text())["current_rows"] == 150

@@ -1,0 +1,178 @@
+"""
+Data drift detection (Kolmogorov-Smirnov test + Population Stability Index).
+
+Compares the reference training distribution (`processed.parquet`) against live
+inference inputs recorded in `predictions.jsonl` (`api/prediction_logger.py`).
+Teams needing interactive HTML dashboards can plug Evidently or NannyML onto
+those exact two artifacts.
+"""
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from loguru import logger
+from scipy.stats import ks_2samp
+
+from {{ package_name }}.ml_logic.data import PROCESSED_DATA_PATH, load_processed_data
+from {{ package_name }}.params import (
+    CATEGORICAL_FEATURES,
+    NUMERIC_FEATURES,
+    PREDICTION_LOG_PATH,
+    PROJECT_ROOT,
+)
+
+DEFAULT_DRIFT_REPORT_PATH = PROJECT_ROOT / "reports" / "drift_report.json"
+
+
+def compute_psi(reference: pd.Series, current: pd.Series, bins: int = 10) -> float:
+    """Compute the Population Stability Index (PSI) for a numeric feature."""
+    ref = reference.dropna().to_numpy(dtype=float)
+    cur = current.dropna().to_numpy(dtype=float)
+    if len(ref) == 0 or len(cur) == 0:
+        return 0.0
+
+    quantiles = np.linspace(0, 100, bins + 1)
+    edges = np.unique(np.percentile(ref, quantiles))
+    if len(edges) < 2:
+        return 0.0 if np.all(cur == ref[0]) else 1.0
+
+    edges[0] = -np.inf
+    edges[-1] = np.inf
+
+    ref_counts, _ = np.histogram(ref, bins=edges)
+    cur_counts, _ = np.histogram(cur, bins=edges)
+
+    eps = 1e-6
+    ref_pct = np.clip(ref_counts / len(ref), eps, None)
+    cur_pct = np.clip(cur_counts / len(cur), eps, None)
+    return float(np.sum((cur_pct - ref_pct) * np.log(cur_pct / ref_pct)))
+
+
+def compute_categorical_psi(reference: pd.Series, current: pd.Series) -> float:
+    """Compute the Population Stability Index (PSI) for a categorical feature."""
+    ref_counts = reference.dropna().astype(str).value_counts(normalize=True)
+    cur_counts = current.dropna().astype(str).value_counts(normalize=True)
+    if ref_counts.empty or cur_counts.empty:
+        return 0.0
+
+    categories = sorted(set(ref_counts.index) | set(cur_counts.index))
+    eps = 1e-6
+    ref_pct = np.array([max(float(ref_counts.get(cat, 0.0)), eps) for cat in categories])
+    cur_pct = np.array([max(float(cur_counts.get(cat, 0.0)), eps) for cat in categories])
+    return float(np.sum((cur_pct - ref_pct) * np.log(cur_pct / ref_pct)))
+
+
+def detect_drift(
+    reference: pd.DataFrame,
+    current: pd.DataFrame,
+    *,
+    pvalue_threshold: float = 0.05,
+    psi_threshold: float = 0.2,
+) -> dict[str, Any]:
+    """
+    Detect feature distribution shift between `reference` and `current`.
+
+    - Numeric features: KS two-sample test (`ks_pvalue < pvalue_threshold`) OR `psi >= psi_threshold`
+    - Categorical features: `psi >= psi_threshold`
+    """
+    if reference.empty or current.empty:
+        raise ValueError("❌ Both reference and current DataFrames must be non-empty to compute drift.")
+
+    features_report: dict[str, dict[str, Any]] = {}
+    drifted_features: list[str] = []
+
+    for col in NUMERIC_FEATURES:
+        if col not in reference.columns or col not in current.columns:
+            continue
+        ks_result = ks_2samp(reference[col].dropna(), current[col].dropna())
+        psi = compute_psi(reference[col], current[col])
+        drifted = bool(
+            psi >= psi_threshold or (float(ks_result.pvalue) < pvalue_threshold and psi >= psi_threshold / 2)
+        )
+        features_report[col] = {
+            "type": "numeric",
+            "ks_statistic": round(float(ks_result.statistic), 6),
+            "ks_pvalue": round(float(ks_result.pvalue), 6),
+            "psi": round(psi, 6),
+            "drifted": drifted,
+        }
+        if drifted:
+            drifted_features.append(col)
+
+    for col in CATEGORICAL_FEATURES:
+        if col not in reference.columns or col not in current.columns:
+            continue
+        psi = compute_categorical_psi(reference[col], current[col])
+        drifted = bool(psi >= psi_threshold)
+        features_report[col] = {
+            "type": "categorical",
+            "psi": round(psi, 6),
+            "drifted": drifted,
+        }
+        if drifted:
+            drifted_features.append(col)
+
+    return {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "reference_rows": len(reference),
+        "current_rows": len(current),
+        "pvalue_threshold": pvalue_threshold,
+        "psi_threshold": psi_threshold,
+        "drift_detected": bool(drifted_features),
+        "drifted_features": drifted_features,
+        "features": features_report,
+    }
+
+
+def load_predictions_log(path: Path | None = None) -> pd.DataFrame:
+    """Load logged inference requests from JSON Lines into a flat DataFrame."""
+    log_path = path or PREDICTION_LOG_PATH
+    if not log_path.is_file():
+        raise FileNotFoundError(
+            f"❌ No prediction log found at {log_path}\n"
+            "   → Send requests to POST /predict or POST /predict_batch first."
+        )
+
+    rows = []
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        row = dict(entry.get("features") or {})
+        row["prediction"] = entry.get("prediction")
+        rows.append(row)
+
+    if not rows:
+        raise ValueError(f"❌ Prediction log at {log_path} is empty.")
+
+    return pd.DataFrame(rows)
+
+
+def run_drift_report(
+    reference_path: Path | None = None,
+    predictions_path: Path | None = None,
+    output_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compute a drift report comparing processed training data with logged predictions."""
+    reference = load_processed_data(reference_path or PROCESSED_DATA_PATH)
+    current = load_predictions_log(predictions_path)
+    report = detect_drift(reference, current)
+
+    target_output = output_path or DEFAULT_DRIFT_REPORT_PATH
+    target_output.parent.mkdir(parents=True, exist_ok=True)
+    target_output.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if report["drift_detected"]:
+        logger.warning(f"Drift detected on features: {report['drifted_features']} (report: {target_output})")
+    else:
+        logger.info(f"No data drift detected (report: {target_output})")
+
+    return report
+
+
+if __name__ == "__main__":
+    run_drift_report()

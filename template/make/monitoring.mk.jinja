@@ -1,0 +1,6 @@
+# ==============================================================================
+# 📉 MONITORING & DATA DRIFT
+# ==============================================================================
+
+run_drift_report: ## Run data drift detection against prediction logs
+	uv run python -m {{ package_name }}.monitoring.drift

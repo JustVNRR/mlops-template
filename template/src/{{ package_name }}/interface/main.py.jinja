@@ -18,7 +18,8 @@ from {{ package_name }}.ml_logic.registry import (
 {% endif %}    save_model,
     save_results,
 )
-from {{ package_name }}.params import ALL_FEATURES, TARGET_COLUMN
+from {{ package_name }}.ml_logic.schema import validate_processed_data
+from {{ package_name }}.params import ALL_FEATURES, TARGET_COLUMN, load_train_config
 
 
 def preprocess(min_date: str | None = None, max_date: str | None = None) -> None:
@@ -41,30 +42,34 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
 
 {% if with_mlflow %}@mlflow_run
 {% endif %}def train(
-    split_ratio: float = 0.2,
+    split_ratio: float | None = None,
     **model_params,
 ) -> float:
     """
-    - Load the processed dataset produced by `preprocess()`
-    - Split it reproducibly into train / validation
+    - Load and validate the processed dataset produced by `preprocess()`
+    - Split it reproducibly into train / validation using `config/train.yaml`
     - Fit the model, persist it with provenance metadata, and save metrics
 
     Return the validation MAE as a float.
 
-    `**model_params` are forwarded to `build_model()`: alpha=… for Ridge,
-    learning_rate=… for a Keras network. The pipeline does not have to change
-    when you swap the estimator.
+    `**model_params` override `model:` defaults in `config/train.yaml` and are
+    forwarded to `build_model()`.
     """
     logger.info("Use case: train")
 
-    data = load_processed_data()
+    config = load_train_config()
+    effective_split = split_ratio if split_ratio is not None else float(config["data"]["split_ratio"])
+    random_state = int(config["data"]["random_state"])
+    effective_model_params = {**config["model"], **model_params}
+
+    data = validate_processed_data(load_processed_data())
     data_hash = compute_data_hash(data)
-    train_df, val_df = split_data(data, split_ratio=split_ratio)
+    train_df, val_df = split_data(data, split_ratio=effective_split, random_state=random_state)
 
     X_train, y_train = train_df[ALL_FEATURES], train_df[TARGET_COLUMN]
     X_val, y_val = val_df[ALL_FEATURES], val_df[TARGET_COLUMN]
 
-    model = build_model(**model_params)
+    model = build_model(**effective_model_params)
     model, _ = train_model(model, X_train, y_train)
 
     metrics = evaluate_model(model, X_val, y_val)
@@ -74,7 +79,7 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
         metadata={
             "data_hash": data_hash,
             "row_count": len(X_train),
-            "split_ratio": split_ratio,
+            "split_ratio": effective_split,
             "metrics": metrics,
         },
         input_example=X_train.head(5),
@@ -84,8 +89,8 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
             context="train",
             data_hash=data_hash,
             row_count=len(X_train),
-            split_ratio=split_ratio,
-            **model_params,
+            split_ratio=effective_split,
+            **effective_model_params,
         ),
         metrics=metrics,
     )
@@ -97,7 +102,7 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
 {% if with_mlflow %}@mlflow_run
 {% endif %}def evaluate(
     stage: str = DEFAULT_ALIAS,
-    split_ratio: float = 0.2,
+    split_ratio: float | None = None,
     eval_data: pd.DataFrame | None = None,
 ) -> float | None:
     """
@@ -114,12 +119,16 @@ def preprocess(min_date: str | None = None, max_date: str | None = None) -> None
         logger.warning("No model to evaluate - train one first: make run_train")
         return None
 
+    config = load_train_config()
+    effective_split = split_ratio if split_ratio is not None else float(config["data"]["split_ratio"])
+    random_state = int(config["data"]["random_state"])
+
     if eval_data is None:
         data = load_processed_data()
         if data.empty:
             logger.warning("No data to evaluate on - run this first: make run_preprocess")
             return None
-        _, eval_df = split_data(data, split_ratio=split_ratio)
+        _, eval_df = split_data(data, split_ratio=effective_split, random_state=random_state)
     else:
         eval_df = eval_data
         if eval_df.empty:

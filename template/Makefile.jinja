@@ -21,7 +21,7 @@ help: ## Show this help menu
 
 reinstall_package: ## Force a clean reinstall of the environment (bypasses uv cache)
 	@echo "🔄 Reinstalling environment..."
-	@uv sync --reinstall
+	uv sync --reinstall --all-extras
 	@echo "✅ Environment reinstalled successfully."
 
 init_data_folders: ## Create the local data and model registry directories

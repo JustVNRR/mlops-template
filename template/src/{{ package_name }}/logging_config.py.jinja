@@ -16,7 +16,7 @@ import sys
 
 from loguru import logger
 
-from {{ package_name }}.params import LOG_LEVEL
+from {{ package_name }}.params import LOG_FORMAT, LOG_LEVEL
 
 # Loggers that would otherwise keep their own handlers and formatting. uvicorn
 # installs several, and turns propagation off on them.
@@ -92,24 +92,27 @@ def setup_logging() -> None:
         "backtrace": False,
     }
 
-    logger.add(
-        sys.stderr,
-        filter=lambda record: record["level"].no < logging.WARNING,
-        format=("<green>{time:HH:mm:ss}</green>  <level>{level: <8}</level> <level>{message}</level>"),
-        **shared,
-    )
+    if LOG_FORMAT == "json":
+        logger.add(sys.stderr, serialize=True, **shared)
+    else:
+        logger.add(
+            sys.stderr,
+            filter=lambda record: record["level"].no < logging.WARNING,
+            format=("<green>{time:HH:mm:ss}</green>  <level>{level: <8}</level> <level>{message}</level>"),
+            **shared,
+        )
 
-    logger.add(
-        sys.stderr,
-        filter=lambda record: record["level"].no >= logging.WARNING,
-        format=(
-            "<green>{time:HH:mm:ss}</green>  "
-            "<level>{level: <8}</level> "
-            "<cyan>{name}</cyan>:<cyan>{line}</cyan>  "
-            "<level>{message}</level>"
-        ),
-        **shared,
-    )
+        logger.add(
+            sys.stderr,
+            filter=lambda record: record["level"].no >= logging.WARNING,
+            format=(
+                "<green>{time:HH:mm:ss}</green>  "
+                "<level>{level: <8}</level> "
+                "<cyan>{name}</cyan>:<cyan>{line}</cyan>  "
+                "<level>{message}</level>"
+            ),
+            **shared,
+        )
 
     # Console only. To also keep a file, uncomment — `logs/` and `*.log` are
     # already git-ignored:

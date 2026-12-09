@@ -25,3 +25,8 @@ with_prefect:
   type: bool
   when: false
   default: "{{ 'prefect' in modules }}"
+
+with_monitoring:
+  type: bool
+  when: false
+  default: "{{ 'monitoring' in modules }}"
