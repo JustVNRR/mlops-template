@@ -44,3 +44,11 @@ cloudrun_delete: ## Delete the Cloud Run service and take the API offline
 		--region $(GCP_REGION) \
 		--project $(GCP_PROJECT) \
 		--quiet
+
+cloudrun_job_run: ## Execute the containerized Cloud Run training job
+	$(call check_vars, GAR_IMAGE GCP_REGION GCP_PROJECT)
+	@echo "🏋️ Running Cloud Run training job $(GAR_IMAGE)-train..."
+	gcloud run jobs execute $(GAR_IMAGE)-train \
+		--region $(GCP_REGION) \
+		--project $(GCP_PROJECT) \
+		--wait

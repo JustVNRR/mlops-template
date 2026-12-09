@@ -43,7 +43,21 @@ def test_notify_reports_promotion_status(monkeypatch):
     assert "promoted to production" in sent[1][1]["content"]
 
 
-def test_notify_is_noop_without_webhook(monkeypatch):
+{% if with_monitoring %}def test_check_data_drift_returns_true_without_prediction_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow, "PREDICTION_LOG_PATH", tmp_path / "missing.jsonl")
+    assert workflow.check_data_drift.fn() is True
+
+
+def test_check_data_drift_delegates_to_run_drift_report(tmp_path, monkeypatch):
+    log_file = tmp_path / "predictions.jsonl"
+    log_file.write_text('{"features": {}, "prediction": 1.0}\n', encoding="utf-8")
+    monkeypatch.setattr(workflow, "PREDICTION_LOG_PATH", log_file)
+    monkeypatch.setattr(workflow, "run_drift_report", lambda: {"drift_detected": False})
+
+    assert workflow.check_data_drift.fn() is False
+
+
+{% endif %}def test_notify_is_noop_without_webhook(monkeypatch):
     monkeypatch.setattr(workflow, "NOTIFY_BASE_URL", None)
     monkeypatch.setattr(workflow, "NOTIFY_CHANNEL", None)
     assert workflow.notify.fn(old_mae=None, new_mae=2.0, promoted=False) is None

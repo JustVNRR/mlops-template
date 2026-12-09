@@ -107,6 +107,10 @@ jobs:
         working-directory: ${{ runner.temp }}/generated
         run: uv run ruff format --check .
 
+      - name: Type check (mypy)
+        working-directory: ${{ runner.temp }}/generated
+        run: uv run mypy src/
+
   tests:
     name: Tests (generated project)
     runs-on: ubuntu-latest
@@ -257,12 +261,14 @@ jobs:
         working-directory: ${{ runner.temp }}/minimal
         run: |
           for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
-                   make/artifact_registry.mk \
+                   make/artifact_registry.mk make/terraform.mk \
                    make/monitoring.mk \
+                   infra/terraform/main.tf \
                    scripts/setup_vm.sh \
                    tests/infrastructure/test_gcp_setup.py \
                    tests/api/test_cloud_endpoints.py \
                    .github/workflows/deploy.yml \
+                   prefect.yaml \
                    src/minimal_project/interface/workflow.py \
                    tests/interface/test_workflow.py \
                    src/minimal_project/monitoring/drift.py \
@@ -272,7 +278,7 @@ jobs:
 
           # The container is not an optional block: unticking everything must
           # not take it away.
-          for f in Dockerfile .dockerignore docker-compose.yml make/docker.mk \
+          for f in Dockerfile .dockerignore docker-compose.yml .pre-commit-config.yaml make/docker.mk \
                    tests/api/test_docker_endpoints.py \
                    .github/workflows/docker.yml ; do
             if [ ! -e "$f" ]; then echo "❌ $f belongs to every project"; exit 1; fi
@@ -286,7 +292,7 @@ jobs:
           fi
 
           for f in README.md .env.sample .gitignore .dockerignore .github ; do
-            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect\|monitoring\|drift" "$f" ; then
+            if grep -rn -i "gcp\|bigquery\|gcloud\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
               echo "❌ $f still mentions an optional building block"
               exit 1
             fi
@@ -321,6 +327,7 @@ jobs:
         run: |
           uv run ruff check .
           uv run ruff format --check .
+          uv run mypy src/
           uv run pytest
           make run_pipeline
 

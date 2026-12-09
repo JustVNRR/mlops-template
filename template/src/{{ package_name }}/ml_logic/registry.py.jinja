@@ -251,6 +251,7 @@ def save_model(
         logger.info(f"Model uploaded to gs://{BUCKET_NAME}/models/{model_path.name}")
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
+        assert MLFLOW_TRACKING_URI is not None
         mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
 
         log_params = inspect.signature(mlflow.sklearn.log_model).parameters
@@ -279,7 +280,7 @@ def save_model(
 # ==============================================================================
 def mlflow_latest_version() -> str | None:
     """Return the highest version registered under MLFLOW_MODEL_NAME."""
-    if not MLFLOW_MODEL_NAME:
+    if not MLFLOW_MODEL_NAME or not MLFLOW_TRACKING_URI:
         return None
 
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
@@ -303,11 +304,8 @@ def mlflow_set_alias(version: str | int | None = None, alias: str = DEFAULT_ALIA
 
     If `version` is None, the latest registered version is used.
     """
-    if not MLFLOW_MODEL_NAME:
-        raise ValueError(
-            "❌ MLFLOW_MODEL_NAME is empty: cannot identify the model in the registry.\n"
-            "   → Set MLFLOW_MODEL_NAME in your .env."
-        )
+    if not MLFLOW_MODEL_NAME or not MLFLOW_TRACKING_URI:
+        raise ValueError("❌ MLFLOW_MODEL_NAME and MLFLOW_TRACKING_URI are required in your .env.")
 
     mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
     client = MlflowClient()
@@ -427,6 +425,8 @@ def load_model(stage: str = DEFAULT_ALIAS) -> Any | None:
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         _validate_target_config()
+        assert MLFLOW_TRACKING_URI is not None
+        assert MLFLOW_MODEL_NAME is not None
         mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
         client = MlflowClient()
 

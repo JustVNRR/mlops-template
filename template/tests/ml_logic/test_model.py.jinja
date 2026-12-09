@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -159,3 +161,44 @@ def test_evaluate_model_reports_both_metrics(dataset):
 
     assert set(metrics) == {"mae", "rmse"}
     assert metrics["rmse"] >= metrics["mae"]  # always true for a given series
+
+
+# ==============================================================================
+# BEHAVIORAL & LATENCY TESTS
+# ==============================================================================
+
+
+def test_model_directionality_numeric_feature_1(dataset):
+    """Increasing numeric_feature_1 (positive true slope) must increase the prediction."""
+    X, y = dataset
+    model, _ = train_model(build_model(), X, y)
+
+    low = pd.DataFrame([{**_sample_row(), "numeric_feature_1": 2.0}])
+    high = pd.DataFrame([{**_sample_row(), "numeric_feature_1": 25.0}])
+
+    assert float(model.predict(high)[0]) > float(model.predict(low)[0])
+
+
+def test_model_predictions_are_deterministic_and_drop_unknown_columns(dataset):
+    """Repeated inference is deterministic and extra columns are ignored."""
+    X, y = dataset
+    model, _ = train_model(build_model(), X, y)
+
+    base = pd.DataFrame([_sample_row()])
+    with_extra = base.assign(unexpected_column="ignored")
+
+    np.testing.assert_allclose(model.predict(base), model.predict(with_extra))
+
+
+def test_model_inference_latency_within_budget(dataset):
+    """Batch inference on 100 rows must complete well below 500 ms."""
+    X, y = dataset
+    model, _ = train_model(build_model(), X, y)
+    batch = pd.concat([pd.DataFrame([_sample_row()])] * 100, ignore_index=True)
+
+    start = time.perf_counter()
+    preds = model.predict(batch)
+    elapsed = time.perf_counter() - start
+
+    assert len(preds) == 100
+    assert elapsed < 0.5

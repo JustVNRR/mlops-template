@@ -22,4 +22,7 @@ run_local_api: ## Run the FastAPI application with hot-reloading
 {% if with_prefect %}
 run_workflow: ## Run the Prefect orchestration workflow
 	PREFECT__LOGGING__LEVEL=$(PREFECT_LOG_LEVEL) uv run python -m {{ package_name }}.interface.workflow
+
+prefect_deploy: ## Register the scheduled Prefect deployment from prefect.yaml
+	uv run prefect deploy --all
 {% endif %}

@@ -137,7 +137,7 @@ def load_predictions_log(path: Path | None = None) -> pd.DataFrame:
             "   → Send requests to POST /predict or POST /predict_batch first."
         )
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for line in log_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue

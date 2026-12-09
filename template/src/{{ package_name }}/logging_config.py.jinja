@@ -13,6 +13,7 @@ one format instead of two interleaved ones.
 
 import logging
 import sys
+from typing import Any
 
 from loguru import logger
 
@@ -49,7 +50,7 @@ class _InterceptHandler(logging.Handler):
         # than recompute a stack depth: the number of frames between the caller
         # and this handler changes with every library in between, and guessing
         # it wrong attributes every line to `logging:<line>`.
-        def carry_origin(log_record: dict) -> None:
+        def carry_origin(log_record: Any) -> None:
             log_record.update(
                 name=record.name,
                 function=record.funcName,
@@ -86,7 +87,7 @@ def setup_logging() -> None:
     # diagnose=True, loguru's default for tracebacks, prints the VALUE of every
     # local variable. This project holds .env contents in memory — credentials,
     # tokens — so a traceback would copy them into the logs.
-    shared = {
+    shared: dict[str, Any] = {
         "level": LOG_LEVEL,
         "diagnose": False,
         "backtrace": False,

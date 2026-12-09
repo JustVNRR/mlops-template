@@ -98,9 +98,9 @@ sections simply are not there — not commented out, absent.
 
 | Block | What it brings | Unticked, the project loses |
 |---|---|---|
-| `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry}.mk`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
+| `gcp` | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, the cloud dependencies, the GCP tests, `DATA_SOURCE=bigquery` |
 | `mlflow` | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |
-| `prefect` | orchestration of the full retraining cycle | `interface/workflow.py` in its entirety, `tests/interface/test_workflow.py`, `make run_workflow` |
+| `prefect` | orchestration of the full retraining cycle | `interface/workflow.py`, `prefect.yaml`, `tests/interface/test_workflow.py`, `make run_workflow`, `make prefect_deploy` |
 | `monitoring` | data drift detection (KS test + PSI) on prediction logs | `monitoring/`, `make/monitoring.mk` (`make run_drift_report`), `tests/monitoring/test_drift.py` |
 
 Every combination the questions allow is meant to work, and

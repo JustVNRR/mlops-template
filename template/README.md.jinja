@@ -87,8 +87,10 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 │   └── infrastructure/        #   environment checks
 ├── notebooks/                 # exploration + API usage
 ├── models/                    # local registry (git-ignored)
-{% if with_gcp %}├── scripts/                   # VM provisioning
-{% endif %}
+{% if with_gcp %}├── infra/terraform/           # declarative GCP IaC (API, Bucket, BQ, Cloud Run Service & Job)
+├── scripts/                   # VM provisioning
+{% endif %}{% if with_prefect %}├── prefect.yaml               # scheduled Prefect 3 deployment manifest
+{% endif %}├── .pre-commit-config.yaml    # local git hooks (ruff + hygiene checks)
 ├── Dockerfile                 # lean serving API image (excludes training extras)
 ├── docker-compose.yml         # local container, hot-reloaded
 ├── .github/workflows/       # CI: lint, tests, Docker build{% if with_gcp %} + CD deploy{% endif %}
@@ -156,10 +158,12 @@ recovers them, rather than merely returning a number.
 {% if with_prefect %}### Orchestration (Prefect)
 
 `make run_workflow` runs the full cycle: data preparation, evaluation of the
-model in production on the holdout split, retraining on the same split, promotion
+model in production on the holdout split{% if with_monitoring %}, drift gating (`check_data_drift` skips
+retraining when no drift occurred and the champion meets `MAE_THRESHOLD`){% endif %}, retraining on the same split, promotion
 only if the new model meets `MAE_THRESHOLD` and beats the champion, and a
 notification matching the outcome. Set `EVALUATION_START_DATE` in `.env` to
-define the evaluation period.
+define the evaluation period, and register the weekly schedule in `prefect.yaml`
+with `make prefect_deploy`.
 
 ---
 {% endif %}
@@ -229,6 +233,7 @@ make test_all            # default run: no service required
 make test_integration    # the tests needing a real external service
 make lint                # ruff check
 make format              # ruff format
+make typecheck           # mypy static type checking
 ```
 
 Tests requiring an external service carry the `integration` marker and are
@@ -238,7 +243,17 @@ Tests requiring an external service carry the `integration` marker and are
 
 {% if with_gcp %}## ☁️ GCP deployment
 
-### Training VM
+### Declarative infrastructure (Terraform / OpenTofu)
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+make tf_init        # initialize Terraform providers
+make tf_plan        # preview resources (Bucket, BQ, Artifact Registry, IAM, Cloud Run Service & Training Job)
+make tf_apply       # provision the stack
+make cloudrun_job_run  # execute the containerized training job on Cloud Run
+```
+
+### Training VM (alternative manual setup)
 
 ```bash
 make vm_create      # creates the VM and its service account
@@ -278,9 +293,9 @@ make cloudrun_url               # fetch the URL for SERVICE_URL
 
 | Workflow | Job | Checks |
 |---|---|---|
-| `ci.yml` | **Lint** | `ruff check` + `ruff format --check` |
-| `ci.yml` | **Tests** | The tests, with no secrets (the `.env` is recreated from `.env.sample`) |
-| `docker.yml` | **Docker** | The image builds **and** the API actually answers inside the container |
+| `ci.yml` | **Lint** | `ruff check`, `ruff format --check` + `mypy src/` |
+| `ci.yml` | **Tests** | The tests (including ML behavioral & latency checks), with no secrets (the `.env` is recreated from `.env.sample`) |
+| `docker.yml` | **Docker** | The image builds, Trivy scans for CRITICAL CVEs, **and** the API actually answers inside the container |
 {% if with_gcp %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via WIF, deploys to Cloud Run and runs smoke tests |
 {% endif %}
 

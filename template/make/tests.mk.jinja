@@ -13,6 +13,9 @@ format: ## Format the code with ruff
 	$(call require_clean_tree)
 	uv run ruff format .
 
+typecheck: ## Run static type checks with mypy
+	uv run mypy src/
+
 test_all: ## Run all tests in the project
 	uv run pytest
 

@@ -39,6 +39,17 @@ jobs:
             --tag api:ci \
             .
 
+      # Vulnerability scan for OS & Python packages in the serving image.
+      # Flip `exit-code` to '1' to block merges on unpatched CRITICAL CVEs.
+      - name: Scan image for vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: api:ci
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          severity: CRITICAL
+
       # Start the container and query the API: this checks that the image does
       # not merely build, but that the API answers, and that it starts with no
       # model in it — the two promises the README makes about it.

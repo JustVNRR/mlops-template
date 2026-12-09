@@ -1,0 +1,155 @@
+provider "google" {
+  project = var.project_id
+  region  = var.region
+}
+
+locals {
+  required_apis = [
+    "run.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "bigquery.googleapis.com",
+    "storage.googleapis.com",
+  ]
+}
+
+resource "google_project_service" "enabled" {
+  for_each           = toset(local.required_apis)
+  project            = var.project_id
+  service            = each.value
+  disable_on_destroy = false
+}
+
+resource "google_storage_bucket" "models" {
+  name                        = var.bucket_name
+  location                    = var.region
+  uniform_bucket_level_access = true
+
+  versioning {
+    enabled = true
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_bigquery_dataset" "data" {
+  dataset_id = var.bq_dataset
+  location   = var.bq_location
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_artifact_registry_repository" "docker" {
+  repository_id = var.artifact_repo
+  location      = var.region
+  format        = "DOCKER"
+  description   = "Container images for {{ project_name | replace('\\', '\\\\') | replace('"', '\\"') }}"
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_service_account" "mlops" {
+  account_id   = "{{ package_name | replace('_', '-') }}-sa"
+  display_name = "Least-privilege runtime account for {{ project_name | replace('\\', '\\\\') | replace('"', '\\"') }}"
+}
+
+resource "google_project_iam_member" "storage_admin" {
+  project = var.project_id
+  role    = "roles/storage.objectAdmin"
+  member  = "serviceAccount:${google_service_account.mlops.email}"
+}
+
+resource "google_project_iam_member" "bq_data_editor" {
+  project = var.project_id
+  role    = "roles/bigquery.dataEditor"
+  member  = "serviceAccount:${google_service_account.mlops.email}"
+}
+
+resource "google_project_iam_member" "bq_job_user" {
+  project = var.project_id
+  role    = "roles/bigquery.jobUser"
+  member  = "serviceAccount:${google_service_account.mlops.email}"
+}
+
+resource "google_cloud_run_v2_service" "api" {
+  name     = var.service_name
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_ALL"
+
+  template {
+    service_account = google_service_account.mlops.email
+
+    containers {
+      image = var.image_uri
+
+      resources {
+        limits = {
+          memory = var.cloudrun_memory
+        }
+      }
+
+      env {
+        name  = "LOG_FORMAT"
+        value = "json"
+      }
+      env {
+        name  = "MODEL_TARGET"
+        value = "gcs"
+      }
+      env {
+        name  = "BUCKET_NAME"
+        value = google_storage_bucket.models.name
+      }
+
+      startup_probe {
+        http_get {
+          path = "/health/live"
+        }
+      }
+
+      liveness_probe {
+        http_get {
+          path = "/health/live"
+        }
+      }
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}
+
+resource "google_cloud_run_v2_job" "training" {
+  name     = "${var.service_name}-train"
+  location = var.region
+
+  template {
+    template {
+      service_account = google_service_account.mlops.email
+
+      containers {
+        image   = var.image_uri
+        command = ["python", "-m", "{{ package_name }}.interface.main"]
+
+        resources {
+          limits = {
+            memory = var.cloudrun_memory
+          }
+        }
+
+        env {
+          name  = "LOG_FORMAT"
+          value = "json"
+        }
+        env {
+          name  = "MODEL_TARGET"
+          value = "gcs"
+        }
+        env {
+          name  = "BUCKET_NAME"
+          value = google_storage_bucket.models.name
+        }
+      }
+    }
+  }
+
+  depends_on = [google_project_service.enabled]
+}

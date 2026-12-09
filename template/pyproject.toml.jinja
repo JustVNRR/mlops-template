@@ -67,7 +67,11 @@ dev = [
   "pytest-asyncio>=0.23",
   "httpx>=0.27",       # HTTP client used by the API tests
   "ruff>=0.6",         # lint + format
-  "ipykernel>=6.29",   # running the notebooks
+  "mypy>=1.11",        # static type checking
+  "types-PyYAML>=6.0",
+{% if with_prefect %}  "types-requests>=2.32",
+  "types-python-dateutil>=2.9",
+{% endif %}  "ipykernel>=6.29",   # running the notebooks
 ]
 
 # ==============================================================================
@@ -124,3 +128,12 @@ asyncio_mode = "auto"
 markers = [
   "integration: requires a real external service (GCP, Docker container, deployed API). Excluded by default; run with `-m integration`.",
 ]
+
+# ==============================================================================
+# 🔎 MYPY — static type checking
+# ==============================================================================
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true

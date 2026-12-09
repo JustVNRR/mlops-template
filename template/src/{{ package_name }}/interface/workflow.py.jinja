@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 import requests
 from dateutil.relativedelta import relativedelta
@@ -7,13 +8,15 @@ from prefect import flow, task
 
 from {{ package_name }}.interface.main import evaluate, preprocess, train
 {% if with_mlflow %}from {{ package_name }}.ml_logic.registry import DEFAULT_ALIAS, mlflow_set_alias
+{% endif %}{% if with_monitoring %}from {{ package_name }}.monitoring.drift import run_drift_report
 {% endif %}from {{ package_name }}.params import (
     EVALUATION_START_DATE,
     MAE_THRESHOLD,
     NOTIFY_AUTHOR,
     NOTIFY_BASE_URL,
     NOTIFY_CHANNEL,
-    PREFECT_FLOW_NAME,
+{% if with_monitoring %}    PREDICTION_LOG_PATH,
+{% endif %}    PREFECT_FLOW_NAME,
 )
 
 
@@ -36,7 +39,22 @@ def evaluate_production_model(split_ratio: float = 0.2) -> float | None:
     return evaluate(split_ratio=split_ratio)
 
 
-@task
+{% if with_monitoring %}@task
+def check_data_drift() -> bool:
+    """
+    Check whether live prediction inputs have drifted from reference data.
+
+    When no prediction log exists yet, returns True so initial training can run.
+    """
+    if not PREDICTION_LOG_PATH.is_file():
+        logger.info("No prediction log found yet — allowing training run")
+        return True
+
+    report = run_drift_report()
+    return bool(report["drift_detected"])
+
+
+{% endif %}@task
 def re_train(split_ratio: float = 0.2) -> float:
     return train(split_ratio=split_ratio)
 
@@ -89,12 +107,13 @@ def notify(old_mae: float | None, new_mae: float, promoted: bool) -> None:
 
 
 @flow(name=PREFECT_FLOW_NAME)
-def train_flow(split_ratio: float = 0.2) -> dict:
+def train_flow(split_ratio: float = 0.2, force_retrain: bool = False) -> dict[str, Any]:
     """
     Run the full model-refresh cycle as a Prefect flow:
 
     - preprocess one month of new data, starting from EVALUATION_START_DATE
-    - compute `old_mae`: the production model, evaluated on the holdout split
+    - compute `old_mae`: the production model, evaluated on the holdout split{% if with_monitoring %}
+    - gate retraining on data drift (unless `force_retrain=True` or `old_mae` violates `MAE_THRESHOLD`){% endif %}
     - compute `new_mae`: the retrained model, evaluated on the same holdout split
     - promote the new model iff it meets MAE_THRESHOLD and beats `old_mae`
     - notify with the exact promotion outcome
@@ -113,11 +132,26 @@ def train_flow(split_ratio: float = 0.2) -> dict:
     preprocess_new_data.submit(min_date=min_date, max_date=max_date).result()
 
     # 2. Evaluate the model CURRENTLY in production, BEFORE retraining.
-    #    The order is what makes this comparison valid: `train()` saves a new
-    #    model, and an `evaluate()` run afterwards would load that one — comparing
-    #    the new model against itself and basing the promotion on it.
     old_mae = evaluate_production_model.submit(split_ratio=split_ratio).result()
-
+{% if with_monitoring %}
+    # 2b. Drift-gated retraining: skip unnecessary retraining when champion is healthy and no drift occurred
+    if not force_retrain and old_mae is not None:
+        drift_detected = check_data_drift.submit().result()
+        if not drift_detected and old_mae < MAE_THRESHOLD:
+            logger.info(
+                f"No drift detected and champion MAE ({old_mae:.3f}) < threshold ({MAE_THRESHOLD}): skipping retrain"
+            )
+            return {
+                "min_date": min_date,
+                "max_date": max_date,
+                "old_mae": old_mae,
+                "new_mae": None,
+                "promoted": False,
+                "skipped": True,
+                "drift_detected": False,
+            }
+{% else %}    _ = force_retrain
+{% endif %}
     # 3. Retrain on the same split ratio so `old_mae` and `new_mae` score the exact same holdout slice
     new_mae = re_train.submit(split_ratio=split_ratio).result()
 
