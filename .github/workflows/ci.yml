@@ -387,14 +387,14 @@ jobs:
       - name: Validate GCP Terraform configuration
         working-directory: ${{ runner.temp }}/gcp
         run: |
-          terraform -chdir=infra/terraform fmt -check -recursive
+          terraform -chdir=infra/terraform fmt -check -diff -recursive
           terraform -chdir=infra/terraform init -backend=false
           terraform -chdir=infra/terraform validate
 
       - name: Validate AWS Terraform configuration
         working-directory: ${{ runner.temp }}/aws
         run: |
-          terraform -chdir=infra/terraform fmt -check -recursive
+          terraform -chdir=infra/terraform fmt -check -diff -recursive
           terraform -chdir=infra/terraform init -backend=false
           terraform -chdir=infra/terraform validate
 

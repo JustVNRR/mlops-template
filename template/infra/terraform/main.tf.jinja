@@ -334,11 +334,11 @@ resource "aws_ecs_task_definition" "training" {
 
   container_definitions = jsonencode([
     {
-      name             = "train"
-      image            = var.image_uri
-      essential        = true
-      command          = ["python", "-m", "{{ package_name }}.interface.main"]
-      environment      = [
+      name      = "train"
+      image     = var.image_uri
+      essential = true
+      command   = ["python", "-m", "{{ package_name }}.interface.main"]
+      environment = [
         { name = "AWS_REGION", value = var.region },
         { name = "LOG_FORMAT", value = "json" },
         { name = "MODEL_TARGET", value = "s3" },
