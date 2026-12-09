@@ -412,10 +412,6 @@ jobs:
         working-directory: ${{ runner.temp }}/gcp
         run: uv sync --all-extras
 
-      - name: Create .env from sample
-        working-directory: ${{ runner.temp }}/gcp
-        run: cp .env.sample .env
-
       - name: Start fake-gcs-server emulator and create bucket
         run: |
           docker run -d --name fake-gcs --network host \
@@ -439,8 +435,12 @@ jobs:
         run: |
           make run_preprocess
           make run_train
+          objects=$(curl -fsS http://localhost:4443/storage/v1/b/ci-test-bucket/o)
+          echo "$objects" | grep -q '\.joblib'
+          echo "$objects" | grep -q '\.meta\.json'
           rm -rf models/models
           make run_evaluate
+          ls models/models/*.joblib
           make run_pred
 
       - name: Build serving image and test Docker startup loading model from GCS
@@ -473,6 +473,7 @@ jobs:
       - name: Container logs
         if: always()
         run: |
+          curl -sS http://localhost:8000/model || true
           docker logs api-gcs-ci 2>&1 || true
           docker rm -f api-gcs-ci fake-gcs 2>/dev/null || true
 
