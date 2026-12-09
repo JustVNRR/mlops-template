@@ -1,10 +1,12 @@
 import hashlib
-{% if with_aws %}import os
+{% if with_aws or with_azure %}import os
 {% endif %}from pathlib import Path
 
 {% if with_aws %}import boto3
 {% endif %}import pandas as pd
-{% if with_gcp %}from google.cloud import bigquery
+{% if with_azure %}from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
+{% endif %}{% if with_gcp %}from google.cloud import bigquery
 {% endif %}from loguru import logger
 
 from {{ package_name }}.ml_logic.demo_data import generate_demo_data
@@ -13,6 +15,10 @@ from {{ package_name }}.params import (
     ALL_FEATURES,
 {% if with_aws %}    AWS_ENDPOINT_URL,
     AWS_REGION,
+{% endif %}{% if with_azure %}    AZURE_DATA_BLOB,
+    AZURE_STORAGE_ACCOUNT,
+    AZURE_STORAGE_CONNECTION_STRING,
+    AZURE_STORAGE_CONTAINER,
 {% endif %}{% if with_gcp %}    BQ_DATASET,
 {% endif %}    DATA_SOURCE,
     DTYPES_RAW,
@@ -39,6 +45,7 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
     - "demo"     : synthetic dataset, no network access (default)
 {% if with_gcp %}    - "bigquery" : query against the project's raw table
 {% endif %}{% if with_aws %}    - "s3"       : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
+{% endif %}{% if with_azure %}    - "azure_blob" : download CSV or Parquet blob from Azure Storage (AZURE_STORAGE_CONTAINER + AZURE_DATA_BLOB)
 {% endif %}    """
     if DATA_SOURCE == "demo":
         logger.info("Generating the demonstration dataset...")
@@ -175,6 +182,60 @@ def upload_data_to_s3(data: pd.DataFrame, bucket: str, key: str) -> None:
 
     _s3_client().upload_file(str(local_tmp), bucket, key)
     logger.info(f"Data uploaded to s3://{bucket}/{key} (shape {data.shape})")
+{% endif %}{% if with_azure %}
+    conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+    if not AZURE_STORAGE_CONTAINER or not AZURE_DATA_BLOB or not (conn_str or AZURE_STORAGE_ACCOUNT):
+        raise ValueError(
+            "❌ DATA_SOURCE='azure_blob' requires AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB and "
+            "AZURE_STORAGE_ACCOUNT (or AZURE_STORAGE_CONNECTION_STRING) in your .env.\n"
+            "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+        )
+
+    cache_path = LOCAL_DATA_PATH / "raw" / Path(AZURE_DATA_BLOB).name
+    return get_data_from_azure_with_cache(AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB, cache_path)
+
+
+def _blob_service_client() -> BlobServiceClient:
+    """Return an Azure BlobServiceClient using connection string or DefaultAzureCredential."""
+    conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+    if conn_str:
+        return BlobServiceClient.from_connection_string(conn_str)
+    return BlobServiceClient(
+        account_url=f"https://{AZURE_STORAGE_ACCOUNT}.blob.core.windows.net",
+        credential=DefaultAzureCredential(),
+    )
+
+
+def get_data_from_azure_with_cache(container: str, blob_name: str, cache_path: Path) -> pd.DataFrame:
+    """Download a blob (.parquet or .csv) from Azure Storage, using `cache_path` when present."""
+    if cache_path.is_file():
+        logger.info(f"Load data from local cache: {cache_path}")
+    else:
+        logger.info(f"Download az://{container}/{blob_name}...")
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        blob_client = _blob_service_client().get_blob_client(container=container, blob=blob_name)
+        with open(cache_path, "wb") as handle:
+            handle.write(blob_client.download_blob().readall())
+
+    df = pd.read_parquet(cache_path) if cache_path.suffix == ".parquet" else pd.read_csv(cache_path)
+    logger.info(f"Data loaded, with shape {df.shape}")
+    return df
+
+
+def upload_data_to_azure(data: pd.DataFrame, container: str, blob_name: str) -> None:
+    """Persist a DataFrame as Parquet or CSV (by blob suffix) and upload it to Azure Blob Storage."""
+    assert isinstance(data, pd.DataFrame)
+    local_tmp = LOCAL_DATA_PATH / "raw" / Path(blob_name).name
+    local_tmp.parent.mkdir(parents=True, exist_ok=True)
+    if local_tmp.suffix == ".parquet":
+        data.to_parquet(local_tmp, index=False)
+    else:
+        data.to_csv(local_tmp, index=False)
+
+    container_client = _blob_service_client().get_container_client(container)
+    with open(local_tmp, "rb") as handle:
+        container_client.upload_blob(name=blob_name, data=handle, overwrite=True)
+    logger.info(f"Data uploaded to az://{container}/{blob_name} (shape {data.shape})")
 {% endif %}
 
 # ==============================================================================

@@ -39,6 +39,9 @@ dependencies = [
   "google-cloud-storage>=2.17",
 {% endif %}{% if with_aws %}  # --- Remote model registry & data loader (S3) ---
   "boto3>=1.35",
+{% endif %}{% if with_azure %}  # --- Remote model registry & data loader (Azure Blob Storage) ---
+  "azure-storage-blob>=12.22",
+  "azure-identity>=1.17",
 {% endif %}{% if with_mlflow %}  # --- Model lifecycle (MLflow) ---
   "mlflow>=2.14",
 {% endif %}

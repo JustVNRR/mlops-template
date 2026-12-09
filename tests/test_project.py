@@ -69,6 +69,12 @@ FILES_PER_PROVIDER = {
         "make/apprunner.mk",
         "tests/infrastructure/test_aws_setup.py",
     ],
+    "azure": [
+        "make/azure.mk",
+        "make/acr.mk",
+        "make/container_apps.mk",
+        "tests/infrastructure/test_azure_setup.py",
+    ],
 }
 
 # What each building block adds. `mlflow` is missing on purpose: it adds no
@@ -106,6 +112,15 @@ AWS_ONLY_TARGETS = [
     "ecr_push",
     "apprunner_deploy",
     "ecs_train_run",
+]
+
+AZURE_ONLY_TARGETS = [
+    "acr_create",
+    "acr_auth",
+    "acr_build",
+    "acr_push",
+    "aca_deploy",
+    "aca_job_run",
 ]
 
 # What a file copied without being rendered keeps: a Jinja substitution
@@ -207,12 +222,12 @@ def test_mlflow_rewrites_content_instead_of_adding_files(generate):
 def test_the_container_file_knows_nothing_about_the_cloud(generate):
     # The container is in every project, so a cloud target left in its file
     # would land in a project without a cloud account. That is the rule the
-    # split into `artifact_registry.mk` and `ecr.mk` exists to hold.
+    # split into `artifact_registry.mk`, `ecr.mk`, and `acr.mk` exists to hold.
     for cloud_provider in CLOUD_PROVIDERS:
         docker_make = (generate(cloud_provider=cloud_provider, modules=[]) / "make/docker.mk").read_text()
 
         assert "docker_build_local" in docker_make
-        for target in GCP_ONLY_TARGETS + AWS_ONLY_TARGETS:
+        for target in GCP_ONLY_TARGETS + AWS_ONLY_TARGETS + AZURE_ONLY_TARGETS:
             assert target not in docker_make, f"{target} does not belong to the container file"
 
 
@@ -230,10 +245,17 @@ def test_the_aws_targets_live_in_their_own_files(generate):
         assert target in defined, f"{target} is missing from the AWS makefiles"
 
 
+def test_the_azure_targets_live_in_their_own_files(generate):
+    defined = defined_targets(generate(cloud_provider="azure", modules=[]))
+
+    for target in AZURE_ONLY_TARGETS:
+        assert target in defined, f"{target} is missing from the Azure makefiles"
+
+
 def test_no_gcp_target_survives_without_gcp(generate):
     # The `reduced` CI job greps `make help` for the same thing; this version
     # reads the files, so it can name what it found.
-    for cloud_provider in ("none", "aws"):
+    for cloud_provider in ("none", "aws", "azure"):
         defined = defined_targets(generate(cloud_provider=cloud_provider, modules=[]))
         survivors = sorted(target for target in GCP_ONLY_TARGETS if target in defined)
 
@@ -241,11 +263,19 @@ def test_no_gcp_target_survives_without_gcp(generate):
 
 
 def test_no_aws_target_survives_without_aws(generate):
-    for cloud_provider in ("none", "gcp"):
+    for cloud_provider in ("none", "gcp", "azure"):
         defined = defined_targets(generate(cloud_provider=cloud_provider, modules=[]))
         survivors = sorted(target for target in AWS_ONLY_TARGETS if target in defined)
 
         assert not survivors, f"these need an AWS account and survived in {cloud_provider}: {survivors}"
+
+
+def test_no_azure_target_survives_without_azure(generate):
+    for cloud_provider in ("none", "gcp", "aws"):
+        defined = defined_targets(generate(cloud_provider=cloud_provider, modules=[]))
+        survivors = sorted(target for target in AZURE_ONLY_TARGETS if target in defined)
+
+        assert not survivors, f"these need an Azure subscription and survived in {cloud_provider}: {survivors}"
 
 
 def test_the_readme_only_names_targets_the_project_has(generate):
@@ -257,6 +287,7 @@ def test_the_readme_only_names_targets_the_project_has(generate):
     variants = [
         ("gcp", generate(cloud_provider="gcp", modules=MODULES), True),
         ("aws", generate(cloud_provider="aws", modules=MODULES), True),
+        ("azure", generate(cloud_provider="azure", modules=MODULES), True),
         ("none", generate(cloud_provider="none", modules=[]), False),
     ]
 

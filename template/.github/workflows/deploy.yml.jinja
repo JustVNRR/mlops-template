@@ -183,4 +183,94 @@ jobs:
         run: |
           curl -fsS "${SERVICE_URL}/health/live"
           curl -fsS "${SERVICE_URL}/model"
+{% endraw %}{% elif with_azure %}{% raw %}name: Deploy to Azure Container Apps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test:
+    name: Validate before deploy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-extras
+
+      - name: Create .env from sample
+        run: cp .env.sample .env
+
+      - name: Run unit tests
+        run: uv run pytest
+
+  deploy:
+    name: Build, push & deploy (immutable SHA)
+    needs: test
+    if: vars.AZURE_RESOURCE_GROUP != '' && vars.ACR_NAME != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push immutable serving image
+        env:
+          IMAGE_URI: ${{ vars.ACR_NAME }}.azurecr.io/${{ vars.DOCKER_LOCAL_IMAGE }}:${{ github.sha }}
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          docker build \
+            --platform linux/amd64 \
+            --build-arg DOCKER_BASE_IMAGE=python:3.12-slim \
+            -t "$IMAGE_URI" \
+            .
+          docker push "$IMAGE_URI"
+
+      - name: Deploy to Azure Container Apps
+        id: deploy
+        env:
+          IMAGE_URI: ${{ vars.ACR_NAME }}.azurecr.io/${{ vars.DOCKER_LOCAL_IMAGE }}:${{ github.sha }}
+        run: |
+          az containerapp update \
+            --name "${{ vars.ACA_APP_NAME }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --image "$IMAGE_URI" \
+            --set-env-vars \
+              "LOG_FORMAT=json" \
+              "MODEL_TARGET=${{ vars.MODEL_TARGET || 'azure_blob' }}" \
+              "AZURE_STORAGE_ACCOUNT=${{ vars.AZURE_STORAGE_ACCOUNT }}" \
+              "AZURE_STORAGE_CONTAINER=${{ vars.AZURE_STORAGE_CONTAINER }}"
+          FQDN=$(az containerapp show \
+            --name "${{ vars.ACA_APP_NAME }}" \
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
+            --query "properties.configuration.ingress.fqdn" \
+            --output tsv)
+          echo "service_url=https://$FQDN" >> "$GITHUB_OUTPUT"
+
+      - name: Post-deploy smoke test
+        env:
+          SERVICE_URL: ${{ steps.deploy.outputs.service_url }}
+        run: |
+          curl -fsS "${SERVICE_URL}/health/live"
+          curl -fsS "${SERVICE_URL}/model"
 {% endraw %}{% endif %}

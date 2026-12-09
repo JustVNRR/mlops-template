@@ -263,11 +263,13 @@ jobs:
         run: |
           for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
                    make/artifact_registry.mk make/aws.mk make/ecr.mk make/apprunner.mk \
+                   make/azure.mk make/acr.mk make/container_apps.mk \
                    make/terraform.mk make/monitoring.mk \
                    infra/terraform/main.tf \
                    scripts/setup_vm.sh \
                    tests/infrastructure/test_gcp_setup.py \
                    tests/infrastructure/test_aws_setup.py \
+                   tests/infrastructure/test_azure_setup.py \
                    tests/api/test_cloud_endpoints.py \
                    .github/workflows/deploy.yml \
                    prefect.yaml \
@@ -288,29 +290,30 @@ jobs:
 
           # A surviving import only shows up at runtime, on someone else's
           # machine: check for it here.
-          if grep -rn "google\.cloud\|boto3\|import mlflow\|prefect\|\.monitoring" src/ tests/ ; then
+          if grep -rn "google\.cloud\|boto3\|azure\.storage\|import mlflow\|prefect\|\.monitoring" src/ tests/ ; then
             echo "❌ a source file still imports an optional package"
             exit 1
           fi
 
           for f in README.md .env.sample .gitignore .dockerignore .github ; do
-            if grep -rn -i "gcp\|bigquery\|gcloud\|apprunner\|s3_bucket\|ecr_repo\|boto3\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
+            if grep -rn -i "gcp\|bigquery\|gcloud\|apprunner\|s3_bucket\|ecr_repo\|boto3\|azure_storage\|containerapp\|acr_name\|azure_blob\|mlflow\|prefect\|monitoring\|drift\|terraform" "$f" ; then
               echo "❌ $f still mentions an optional building block"
               exit 1
             fi
           done
           echo "✅ no optional building block survived, and the container did"
 
-      # The Artifact Registry / ECR targets build and push an image, but they
-      # need a cloud account, so they live in files of their own. This project
-      # has the container and not the cloud: it is where a wrong condition shows up.
+      # The Artifact Registry / ECR / ACR targets build and push an image, but
+      # they need a cloud account, so they live in files of their own. This
+      # project has the container and not the cloud: it is where a wrong
+      # condition shows up.
       - name: Check the cloud targets stayed out
         working-directory: ${{ runner.temp }}/minimal
         run: |
           targets=$(make help | sed 's/\x1b\[[0-9;]*m//g')
           echo "$targets" | grep -q docker_build_local || { echo "❌ the local build target is missing"; exit 1; }
           echo "$targets" | grep -q test_api_docker   || { echo "❌ the container test target is missing"; exit 1; }
-          if echo "$targets" | grep -qE "artifact_registry|cloudrun|ecr_|apprunner_|ecs_train_run|s3_" ; then
+          if echo "$targets" | grep -qE "artifact_registry|cloudrun|ecr_|apprunner_|ecs_train_run|s3_|acr_|aca_|azure_" ; then
             echo "❌ a cloud-only target survived in a project without a cloud provider"
             exit 1
           fi
@@ -354,7 +357,7 @@ jobs:
           curl -fsSL https://github.com/rhysd/actionlint/releases/download/v1.7.4/actionlint_1.7.4_linux_amd64.tar.gz \
             | sudo tar -xz -C /usr/local/bin actionlint
 
-      - name: Generate GCP, AWS and minimal projects
+      - name: Generate GCP, AWS, Azure and minimal projects
         run: |
           uvx copier copy --defaults \
             -d "project_name=$PROJECT_NAME" \
@@ -373,6 +376,15 @@ jobs:
             -d "license=$LICENSE" \
             -d "cloud_provider=aws" \
             . "$RUNNER_TEMP/aws"
+
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=azure" \
+            . "$RUNNER_TEMP/azure"
 
           uvx copier copy --defaults \
             -d "project_name=Minimal Project" \
@@ -398,10 +410,18 @@ jobs:
           terraform -chdir=infra/terraform init -backend=false
           terraform -chdir=infra/terraform validate
 
+      - name: Validate Azure Terraform configuration
+        working-directory: ${{ runner.temp }}/azure
+        run: |
+          terraform -chdir=infra/terraform fmt -check -diff -recursive
+          terraform -chdir=infra/terraform init -backend=false
+          terraform -chdir=infra/terraform validate
+
       - name: Validate generated GitHub Actions workflows (actionlint)
         run: |
           actionlint "$RUNNER_TEMP/gcp/.github/workflows/"*.yml
           actionlint "$RUNNER_TEMP/aws/.github/workflows/"*.yml
+          actionlint "$RUNNER_TEMP/azure/.github/workflows/"*.yml
           actionlint "$RUNNER_TEMP/minimal/.github/workflows/"*.yml
 
   gcp_emulator:
@@ -620,6 +640,121 @@ jobs:
           docker rm -f api-aws-ci 2>/dev/null || true
           if [ -f /tmp/moto.pid ]; then kill "$(cat /tmp/moto.pid)" 2>/dev/null || true; fi
           cat /tmp/moto.log || true
+
+  azure_emulator:
+    name: Azure Emulator (Azurite Blob SDK + Docker E2E)
+    runs-on: ubuntu-latest
+    env:
+      AZURITE_CONN: "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://127.0.0.1:10000/devstoreaccount1;"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Generate Azure project
+        run: |
+          uvx copier copy --defaults \
+            -d "project_name=$PROJECT_NAME" \
+            -d "package_name=$PACKAGE_NAME" \
+            -d "author_name=$AUTHOR_NAME" \
+            -d "author_email=$AUTHOR_EMAIL" \
+            -d "license=$LICENSE" \
+            -d "cloud_provider=azure" \
+            . "$RUNNER_TEMP/azure"
+
+      - name: Install dependencies
+        working-directory: ${{ runner.temp }}/azure
+        run: uv sync --all-extras
+
+      - name: Lint, typecheck and run unit tests
+        working-directory: ${{ runner.temp }}/azure
+        run: |
+          cp .env.sample .env
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy src/
+          uv run pytest
+          rm -f .env
+
+      - name: Start Azurite emulator and create Blob container
+        working-directory: ${{ runner.temp }}/azure
+        run: |
+          docker run -d --name azurite --network host \
+            mcr.microsoft.com/azure-storage/azurite:latest \
+            azurite-blob --blobHost 0.0.0.0 --blobPort 10000
+          uv run python -c "
+          import os, socket, time
+          from azure.storage.blob import BlobServiceClient
+          for _ in range(30):
+              try:
+                  with socket.create_connection(('127.0.0.1', 10000), timeout=1):
+                      break
+              except OSError:
+                  time.sleep(1)
+          client = BlobServiceClient.from_connection_string(os.environ['AZURITE_CONN'])
+          client.create_container('ci-test-models')
+          "
+        env:
+          AZURITE_CONN: ${{ env.AZURITE_CONN }}
+
+      - name: Test real azure-storage-blob roundtrip (train -> delete local -> evaluate/pred)
+        working-directory: ${{ runner.temp }}/azure
+        env:
+          MODEL_TARGET: azure_blob
+          AZURE_STORAGE_CONTAINER: ci-test-models
+          AZURE_STORAGE_CONNECTION_STRING: ${{ env.AZURITE_CONN }}
+        run: |
+          make run_preprocess
+          make run_train
+          uv run python -c "
+          import os
+          from azure.storage.blob import BlobServiceClient
+          cc = BlobServiceClient.from_connection_string(os.environ['AZURE_STORAGE_CONNECTION_STRING']).get_container_client('ci-test-models')
+          names = [b.name for b in cc.list_blobs(name_starts_with='models/')]
+          assert any(n.endswith('.joblib') for n in names), f'missing .joblib in {names}'
+          assert any(n.endswith('.meta.json') for n in names), f'missing .meta.json in {names}'
+          "
+          rm -rf models/models
+          make run_evaluate
+          ls models/models/*.joblib
+          make run_pred
+
+      - name: Build serving image and test Docker startup loading model from Azurite
+        working-directory: ${{ runner.temp }}/azure
+        run: |
+          docker build --build-arg DOCKER_BASE_IMAGE=python:3.12-slim --tag api:azure-ci .
+          docker run -d --name api-azure-ci --network host \
+            -e PORT=8000 \
+            -e MODEL_TARGET=azure_blob \
+            -e AZURE_STORAGE_CONTAINER=ci-test-models \
+            -e AZURE_STORAGE_CONNECTION_STRING="$AZURITE_CONN" \
+            api:azure-ci
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health/ready > /dev/null 2>&1; then
+              echo "✅ API ready with Azure Blob model after ${attempt} attempt(s)"
+              break
+            fi
+            sleep 2
+          done
+
+          curl -fsS http://localhost:8000/health/ready
+          resp=$(curl -fsS -X POST http://localhost:8000/predict \
+            -H "Content-Type: application/json" \
+            -d '{"numeric_feature_1": 5.0, "numeric_feature_2": 2, "numeric_feature_3": 14, "categorical_feature_1": "a"}')
+          echo "$resp"
+          echo "$resp" | grep -q '"prediction"'
+          echo "$resp" | grep -q '"model_version"'
+
+      - name: Container logs and cleanup
+        if: always()
+        run: |
+          curl -sS http://localhost:8000/model || true
+          docker logs api-azure-ci 2>&1 || true
+          docker rm -f api-azure-ci azurite 2>/dev/null || true
 
   # The answers are free text, and they land in files that have a syntax of
   # their own: a `"` in a project name used to produce an unreadable

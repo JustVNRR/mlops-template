@@ -139,6 +139,8 @@ cloud_provider:
       value: gcp
     Amazon Web Services (S3, ECR, App Runner, ECS Fargate, Terraform):
       value: aws
+    Microsoft Azure (Blob Storage, ACR, Container Apps, Terraform):
+      value: azure
     None (local + Docker only):
       value: none
   default: gcp

@@ -46,4 +46,28 @@ output "runtime_role_arn" {
   description = "Runtime IAM role ARN for App Runner and ECS training tasks"
   value       = aws_iam_role.runtime.arn
 }
+{% elif with_azure %}output "service_url" {
+  description = "Public HTTPS URL of the deployed Azure Container App API"
+  value       = "https://${azurerm_container_app.api.ingress[0].fqdn}"
+}
+
+output "training_job_name" {
+  description = "Azure Container Apps training job name"
+  value       = azurerm_container_app_job.training.name
+}
+
+output "acr_login_server" {
+  description = "Azure Container Registry login server"
+  value       = azurerm_container_registry.docker.login_server
+}
+
+output "storage_account_name" {
+  description = "Azure Storage Account name for models and data"
+  value       = azurerm_storage_account.models.name
+}
+
+output "managed_identity_client_id" {
+  description = "User-assigned managed identity client ID"
+  value       = azurerm_user_assigned_identity.mlops.client_id
+}
 {% endif %}

@@ -1,7 +1,7 @@
 # 🚀 {{ project_name }}
 
 A Machine Learning project: training{% if with_mlflow %}, experiment tracking{% endif %} and a serving
-API{% if with_gcp %}, with Google Cloud deployment paths{% elif with_aws %}, with AWS deployment paths{% endif %} — driven by a Makefile,
+API{% if with_gcp %}, with Google Cloud deployment paths{% elif with_aws %}, with AWS deployment paths{% elif with_azure %}, with Azure deployment paths{% endif %} — driven by a Makefile,
 checked by a CI, and **runnable straight away, with no cloud account**.
 
 Generated from the
@@ -19,6 +19,7 @@ Generated from the
 | **git** | Obviously | — |
 {% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `vm.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
 {% elif with_aws %}| **AWS CLI v2** | Everything under `make/aws.mk`, `ecr.mk`, `apprunner.mk` | [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
+{% elif with_azure %}| **Azure CLI** | Everything under `make/azure.mk`, `acr.mk`, `container_apps.mk` | [Install](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) |
 {% endif %}
 
 > **On Windows: use WSL2.** This project is *nix-first (make, bash, sed, Ubuntu
@@ -77,7 +78,7 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 │           ├── data.py        #     loading, cleaning, Parquet persistence, split & hash
 │           ├── preprocessor.py#    scikit-learn transformations
 │           ├── model.py       #     build / train / evaluate
-│           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_aws %}, S3{% endif %}{% if with_mlflow %}, MLflow{% endif %})
+│           ├── registry.py    #     model lifecycle (local{% if with_gcp %}, GCS{% endif %}{% if with_aws %}, S3{% endif %}{% if with_azure %}, Azure Blob{% endif %}{% if with_mlflow %}, MLflow{% endif %})
 │           └── encoders.py    #     a place for your custom encoders
 ├── make/                      # Makefile targets, grouped by domain
 ├── tests/
@@ -91,6 +92,7 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 {% if with_gcp %}├── infra/terraform/           # declarative GCP IaC (API, Bucket, BQ, Cloud Run Service & Job)
 ├── scripts/                   # VM provisioning
 {% elif with_aws %}├── infra/terraform/           # declarative AWS IaC (S3, ECR, IAM, App Runner Service & ECS Task)
+{% elif with_azure %}├── infra/terraform/           # declarative Azure IaC (Storage, ACR, Identity, Container App & Job)
 {% endif %}{% if with_prefect %}├── prefect.yaml               # scheduled Prefect 3 deployment manifest
 {% endif %}├── .pre-commit-config.yaml    # local git hooks (ruff + hygiene checks)
 ├── Dockerfile                 # lean serving API image (excludes training extras)
@@ -111,8 +113,8 @@ commented contract). The variables that matter at startup:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
-| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% elif with_aws %} or `s3`{% endif %} |
+| `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_azure %}, `azure_blob`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% elif with_aws %} or `s3`{% elif with_azure %} or `azure_blob`{% endif %} |
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
 {% if with_prefect %}| `MAE_THRESHOLD` | `config/train.yaml` (`3.0`) | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
@@ -121,6 +123,7 @@ commented contract). The variables that matter at startup:
 | `MODEL_RELOAD_TOKEN` | — | Token required in `X-Admin-Token` to enable `PUT /model` |
 {% if with_gcp %}| `GCP_*`, `BUCKET_NAME` | — | Only needed for the cloud |
 {% elif with_aws %}| `AWS_*`, `S3_BUCKET`, `ECR_REPO` | — | Only needed for AWS |
+{% elif with_azure %}| `AZURE_*`, `ACR_NAME`, `ACA_APP_NAME` | — | Only needed for Azure |
 {% endif %}
 
 **The defaults are enough to run everything locally.** No variable is mandatory
@@ -315,6 +318,35 @@ make ecr_push           # push image to ECR
 make apprunner_deploy   # update App Runner service with :prod image
 make apprunner_url      # fetch the HTTPS URL for SERVICE_URL
 ```
+{% elif with_azure %}## ☁️ Azure deployment
+
+### Declarative infrastructure (Terraform / OpenTofu)
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+make tf_init        # initialize Terraform AzureRM provider
+make tf_plan        # preview resources (Storage, ACR, Identity, Container App & Job)
+make tf_apply       # provision the stack
+make aca_job_run    # start the containerized training job on Azure Container Apps
+```
+
+### Storage and container registry
+
+```bash
+make azure_create_rg        # one-off: Resource Group
+make azure_create_storage   # one-off: Storage Account and private models container
+make acr_create             # one-off: Azure Container Registry
+make acr_auth               # authenticate local Docker to ACR
+make acr_build              # build linux/amd64 image
+make acr_push               # push image to ACR
+```
+
+### Serving API
+
+```bash
+make aca_deploy             # update Container App with :prod image
+make aca_url                # fetch the HTTPS URL for SERVICE_URL
+```
 {% endif %}
 ---
 
@@ -329,6 +361,7 @@ make apprunner_url      # fetch the HTTPS URL for SERVICE_URL
 | `docker.yml` | **Docker** | The image builds, Trivy scans for CRITICAL CVEs, **and** the API actually answers inside the container |
 {% if with_gcp %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via WIF, deploys to Cloud Run and runs smoke tests |
 {% elif with_aws %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via OIDC, updates App Runner and runs smoke tests |
+{% elif with_azure %}| `deploy.yml` | **Deploy** | Tests, builds immutable SHA image via OIDC, updates Container App and runs smoke tests |
 {% endif %}
 
 The Docker workflow is the only place where the `Dockerfile` is validated
@@ -347,6 +380,8 @@ locally.
 | The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once the cloud access is configured |
 {% elif with_aws %}| `SERVICE_URL is not set` | Fetch the URL with `make apprunner_url`, then set `SERVICE_URL` |
 | The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once AWS access is configured |
+{% elif with_azure %}| `SERVICE_URL is not set` | Fetch the URL with `make aca_url`, then set `SERVICE_URL` |
+| The cloud tests fail by default | They are marked `integration`. Run `make test_integration` once Azure access is configured |
 {% endif %}
 | `uv sync --frozen` fails | `uv.lock` no longer matches `pyproject.toml`: `uv lock` |
 | Every file shows as modified | CRLF/LF line endings. `.gitattributes` normalises them: `git add --renormalize .` |
@@ -386,7 +421,7 @@ it is a **renaming plus a data source**, not a rewrite.
    delete the module once real data flows. Together with the schema block above,
    it is one of the only two places that know a domain.
 3. **`ml_logic/data.py`** — {% if with_gcp %}complete the TODO in
-   `get_raw_data()` (the BigQuery query), and replace{% elif with_aws %}set `DATA_SOURCE=s3` with `S3_BUCKET` and `S3_DATA_KEY` in `.env`, and replace{% else %}replace{% endif %}
+   `get_raw_data()` (the BigQuery query), and replace{% elif with_aws %}set `DATA_SOURCE=s3` with `S3_BUCKET` and `S3_DATA_KEY` in `.env`, and replace{% elif with_azure %}set `DATA_SOURCE=azure_blob` with `AZURE_STORAGE_CONTAINER` and `AZURE_DATA_BLOB` in `.env`, and replace{% else %}replace{% endif %}
    the placeholder outlier rule of `clean_data()` with rules that match your
    data.
 4. **`ml_logic/preprocessor.py`** — adapt the transformations to your columns.
@@ -397,7 +432,7 @@ it is a **renaming plus a data source**, not a rewrite.
    Pandera schemas in `ml_logic/schema.py`, then align `ModelFeatures` fields in
    `api/schemas.py`. Both share `FEATURE_BOUNDS` as their single source of truth.
 7. **`ml_logic/registry.py`** — {% if with_mlflow or with_cloud %}switch `MODEL_TARGET` to
-   {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow and with_aws %}`mlflow` or `s3`{% elif with_mlflow %}`mlflow`{% elif with_gcp %}`gcs`{% else %}`s3`{% endif %} in `.env` once your
+   {% if with_mlflow and with_gcp %}`mlflow` or `gcs`{% elif with_mlflow and with_aws %}`mlflow` or `s3`{% elif with_mlflow and with_azure %}`mlflow` or `azure_blob`{% elif with_mlflow %}`mlflow`{% elif with_gcp %}`gcs`{% elif with_aws %}`s3`{% else %}`azure_blob`{% endif %} in `.env` once your
    remote registry is configured.{% else %}extend the local registry with the tracking service of your
    choice.{% endif %}
 8. **Swagger documentation** — the API title and description live in

@@ -87,4 +87,59 @@ variable "apprunner_memory" {
   type        = string
   default     = "2048"
 }
+{% elif with_azure %}variable "subscription_id" {
+  description = "Azure subscription ID"
+  type        = string
+}
+
+variable "location" {
+  description = "Azure region for Resource Group, Storage, ACR, and Container Apps"
+  type        = string
+  default     = "westeurope"
+}
+
+variable "resource_group_name" {
+  description = "Azure Resource Group name"
+  type        = string
+  default     = "rg-{{ package_name | replace('_', '-') }}"
+}
+
+variable "storage_account_name" {
+  description = "Globally unique Azure Storage Account name (3-24 lowercase alphanumeric chars)"
+  type        = string
+}
+
+variable "storage_container_name" {
+  description = "Private Blob container name for models and artifacts"
+  type        = string
+  default     = "models"
+}
+
+variable "acr_name" {
+  description = "Globally unique Azure Container Registry name (5-50 lowercase alphanumeric chars)"
+  type        = string
+}
+
+variable "app_name" {
+  description = "Azure Container App name (also used as prefix for the training job)"
+  type        = string
+  default     = "{{ package_name | replace('_', '-') }}-api"
+}
+
+variable "image_uri" {
+  description = "ACR container image URI (pinned by git SHA or digest)"
+  type        = string
+}
+
+variable "container_cpu" {
+  description = "CPU cores allocated to the serving and training containers"
+  type        = number
+  default     = 0.5
+}
+
+variable "container_memory" {
+  description = "Memory allocated to the serving and training containers"
+  type        = string
+  default     = "1Gi"
+}
 {% endif %}

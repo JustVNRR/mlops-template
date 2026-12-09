@@ -17,6 +17,9 @@ import mlflow.sklearn
 {% endif %}import numpy as np
 import sklearn
 {% if with_aws %}from botocore.exceptions import ClientError
+{% endif %}{% if with_azure %}from azure.core.exceptions import ResourceNotFoundError
+from azure.identity import DefaultAzureCredential
+from azure.storage.blob import BlobServiceClient
 {% endif %}{% if with_gcp %}from google.auth.credentials import AnonymousCredentials
 from google.cloud import storage
 {% endif %}from loguru import logger
@@ -27,6 +30,9 @@ from mlflow.tracking import MlflowClient
 from {{ package_name }}.params import (
 {% if with_aws %}    AWS_ENDPOINT_URL,
     AWS_REGION,
+{% endif %}{% if with_azure %}    AZURE_STORAGE_ACCOUNT,
+    AZURE_STORAGE_CONNECTION_STRING,
+    AZURE_STORAGE_CONTAINER,
 {% endif %}{% if with_gcp %}    BUCKET_NAME,
     GCP_PROJECT,
 {% endif %}    LOCAL_REGISTRY_PATH,
@@ -188,6 +194,14 @@ def _validate_target_config() -> None:
             "❌ MODEL_TARGET='s3' requires S3_BUCKET in your .env.\n"
             "   → Set S3_BUCKET, or set MODEL_TARGET=local in your .env."
         )
+{% endif %}{% if with_azure %}    if MODEL_TARGET == "azure_blob":
+        conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+        if not AZURE_STORAGE_CONTAINER or not (conn_str or AZURE_STORAGE_ACCOUNT):
+            raise ValueError(
+                "❌ MODEL_TARGET='azure_blob' requires AZURE_STORAGE_CONTAINER and AZURE_STORAGE_ACCOUNT "
+                "(or AZURE_STORAGE_CONNECTION_STRING) in your .env.\n"
+                "   → Fill them in, or set MODEL_TARGET=local in your .env."
+            )
 {% endif %}{% if with_mlflow %}    if MODEL_TARGET == "mlflow" and (not MLFLOW_TRACKING_URI or not MLFLOW_MODEL_NAME):
         raise ValueError(
             "❌ MODEL_TARGET='mlflow' requires MLFLOW_TRACKING_URI and MLFLOW_MODEL_NAME in your .env.\n"
@@ -206,6 +220,17 @@ def _validate_target_config() -> None:
     """Return an S3 client, honoring AWS_ENDPOINT_URL when targeting a local emulator."""
     endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
     return boto3.client("s3", region_name=AWS_REGION, endpoint_url=endpoint_url)
+
+
+{% endif %}{% if with_azure %}def _blob_service_client() -> BlobServiceClient:
+    """Return an Azure BlobServiceClient using connection string or DefaultAzureCredential."""
+    conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+    if conn_str:
+        return BlobServiceClient.from_connection_string(conn_str)
+    return BlobServiceClient(
+        account_url=f"https://{AZURE_STORAGE_ACCOUNT}.blob.core.windows.net",
+        credential=DefaultAzureCredential(),
+    )
 
 
 {% endif %}# ==============================================================================
@@ -249,6 +274,7 @@ def save_model(
     and push it to the configured remote registry{% endif %}.
 {% if with_gcp %}    - if MODEL_TARGET='gcs', also upload model + manifest to GCS
 {% endif %}{% if with_aws %}    - if MODEL_TARGET='s3', also upload model + manifest to S3
+{% endif %}{% if with_azure %}    - if MODEL_TARGET='azure_blob', also upload model + manifest to Azure Blob Storage
 {% endif %}{% if with_mlflow %}    - if MODEL_TARGET='mlflow', also register the model in MLflow
 {% endif %}    """
     # Validate target configuration BEFORE writing anything locally so a missing
@@ -284,6 +310,16 @@ def save_model(
             client.upload_file(str(artifact_path), S3_BUCKET, f"models/{artifact_path.name}")
 
         logger.info(f"Model uploaded to s3://{S3_BUCKET}/models/{model_path.name}")
+{% endif %}{% if with_azure %}
+    if MODEL_TARGET == "azure_blob":
+        assert AZURE_STORAGE_CONTAINER is not None
+        container_client = _blob_service_client().get_container_client(AZURE_STORAGE_CONTAINER)
+
+        for artifact_path in (model_path, meta_path):
+            with open(artifact_path, "rb") as handle:
+                container_client.upload_blob(name=f"models/{artifact_path.name}", data=handle, overwrite=True)
+
+        logger.info(f"Model uploaded to az://{AZURE_STORAGE_CONTAINER}/models/{model_path.name}")
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         assert MLFLOW_TRACKING_URI is not None
@@ -417,6 +453,7 @@ def load_model(stage: str = DEFAULT_ALIAS) -> Any | None:
     - locally the most recent `.joblib` (by modification time), verified by SHA-256
 {% if with_gcp %}    - or from GCS (most recent `.joblib`) if MODEL_TARGET == 'gcs'
 {% endif %}{% if with_aws %}    - or from S3 (most recent `.joblib`) if MODEL_TARGET == 's3'
+{% endif %}{% if with_azure %}    - or from Azure Blob Storage (most recent `.joblib`) if MODEL_TARGET == 'azure_blob'
 {% endif %}{% if with_mlflow %}    - or from MLflow, by alias, if MODEL_TARGET == 'mlflow'
 
     `stage` is a legacy parameter name: it designates the MLflow ALIAS (see
@@ -488,6 +525,36 @@ def load_model(stage: str = DEFAULT_ALIAS) -> Any | None:
         _verify_checksum(local_path)
         logger.info(f"Loading S3 model: {local_path.name}")
         return joblib.load(local_path)
+{% endif %}{% if with_azure %}
+    if MODEL_TARGET == "azure_blob":
+        _validate_target_config()
+        assert AZURE_STORAGE_CONTAINER is not None
+        logger.info(f"Load latest model from Azure container '{AZURE_STORAGE_CONTAINER}'...")
+
+        container_client = _blob_service_client().get_container_client(AZURE_STORAGE_CONTAINER)
+        blobs = [
+            blob for blob in container_client.list_blobs(name_starts_with="models/") if blob.name.endswith(".joblib")
+        ]
+        if not blobs:
+            logger.warning(f"No model found in az://{AZURE_STORAGE_CONTAINER}/models/")
+            return None
+
+        latest_blob = max(blobs, key=lambda blob: blob.last_modified or datetime.min.replace(tzinfo=UTC))
+        MODELS_DIR.mkdir(parents=True, exist_ok=True)
+        local_path = MODELS_DIR / Path(latest_blob.name).name
+        with open(local_path, "wb") as handle:
+            handle.write(container_client.download_blob(latest_blob.name).readall())
+
+        meta_blob_name = f"models/{_metadata_path(local_path).name}"
+        try:
+            with open(_metadata_path(local_path), "wb") as handle:
+                handle.write(container_client.download_blob(meta_blob_name).readall())
+        except ResourceNotFoundError:
+            pass
+
+        _verify_checksum(local_path)
+        logger.info(f"Loading Azure Blob model: {local_path.name}")
+        return joblib.load(local_path)
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         _validate_target_config()
@@ -535,6 +602,14 @@ def load_model_metadata(stage: str = DEFAULT_ALIAS) -> dict | None:
             if meta_path.is_file():
                 return json.loads(meta_path.read_text(encoding="utf-8"))
         return {"source": "s3", "bucket": S3_BUCKET}
+{% endif %}{% if with_azure %}
+    if MODEL_TARGET == "azure_blob":
+        model_path = _latest_file(MODELS_DIR, pattern="*.joblib")
+        if model_path is not None:
+            meta_path = _metadata_path(model_path)
+            if meta_path.is_file():
+                return json.loads(meta_path.read_text(encoding="utf-8"))
+        return {"source": "azure_blob", "container": AZURE_STORAGE_CONTAINER}
 {% endif %}{% if with_mlflow %}
     if MODEL_TARGET == "mlflow":
         if not MLFLOW_TRACKING_URI or not MLFLOW_MODEL_NAME:

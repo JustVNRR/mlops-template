@@ -1,13 +1,15 @@
 import json
 import os
-
+{% if with_azure %}from datetime import UTC, datetime
+{% endif %}
 {% if with_aws %}import boto3
 {% endif %}import joblib
 {% if with_mlflow %}import mlflow
 {% endif %}import numpy as np
 {% if with_mlflow %}import pandas as pd
 {% endif %}import pytest
-{% if with_aws %}from moto import mock_aws
+{% if with_azure %}from azure.core.exceptions import ResourceNotFoundError
+{% endif %}{% if with_aws %}from moto import mock_aws
 {% endif %}{% if with_mlflow %}from sklearn.linear_model import LinearRegression
 {% endif %}
 from {{ package_name }}.ml_logic import registry
@@ -260,6 +262,73 @@ def test_s3_save_and_load_roundtrip(local_registry, monkeypatch):
 
     loaded = registry.load_model()
     assert loaded == {"weights": [7, 8, 9]}
+{% endif %}{% if with_azure %}
+
+# ==============================================================================
+# AZURE BLOB TARGET
+# ==============================================================================
+
+
+def test_azure_save_model_requires_configuration(local_registry, monkeypatch):
+    """Config must be validated BEFORE writing anything locally."""
+    monkeypatch.delenv("AZURE_STORAGE_CONNECTION_STRING", raising=False)
+    monkeypatch.setattr(registry, "MODEL_TARGET", "azure_blob")
+    monkeypatch.setattr(registry, "AZURE_STORAGE_CONNECTION_STRING", None)
+    monkeypatch.setattr(registry, "AZURE_STORAGE_ACCOUNT", None)
+    monkeypatch.setattr(registry, "AZURE_STORAGE_CONTAINER", None)
+
+    with pytest.raises(ValueError, match="AZURE_STORAGE_CONTAINER"):
+        registry.save_model({"weights": [1]})
+
+    assert not (local_registry / "models").exists()
+
+
+def test_azure_save_and_load_roundtrip(local_registry, monkeypatch):
+    store: dict[str, bytes] = {}
+
+    class FakeDownload:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def readall(self) -> bytes:
+            return self._data
+
+    class FakeBlobItem:
+        def __init__(self, name: str):
+            self.name = name
+            self.last_modified = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class FakeContainerClient:
+        def upload_blob(self, name: str, data, overwrite: bool = False) -> None:
+            store[name] = data.read()
+
+        def list_blobs(self, name_starts_with: str = "") -> list[FakeBlobItem]:
+            return [FakeBlobItem(name) for name in store if name.startswith(name_starts_with)]
+
+        def download_blob(self, name: str) -> FakeDownload:
+            if name not in store:
+                raise ResourceNotFoundError(f"Blob not found: {name}")
+            return FakeDownload(store[name])
+
+    class FakeServiceClient:
+        def get_container_client(self, container: str) -> FakeContainerClient:
+            return FakeContainerClient()
+
+    monkeypatch.delenv("AZURE_STORAGE_CONNECTION_STRING", raising=False)
+    monkeypatch.setattr(registry, "MODEL_TARGET", "azure_blob")
+    monkeypatch.setattr(registry, "AZURE_STORAGE_ACCOUNT", "testaccount")
+    monkeypatch.setattr(registry, "AZURE_STORAGE_CONTAINER", "models")
+    monkeypatch.setattr(registry, "_blob_service_client", lambda: FakeServiceClient())
+
+    registry.save_model({"weights": [10, 11, 12]})
+    assert any(name.endswith(".joblib") for name in store)
+    assert any(name.endswith(".meta.json") for name in store)
+
+    for path in (local_registry / "models").glob("*"):
+        path.unlink()
+
+    loaded = registry.load_model()
+    assert loaded == {"weights": [10, 11, 12]}
 {% endif %}{% if with_mlflow %}
 
 # ==============================================================================
