@@ -1,5 +1,5 @@
 import hashlib
-{% if with_aws or with_azure %}import os
+{% if with_cloud %}import os
 {% endif %}from pathlib import Path
 
 {% if with_aws %}import boto3
@@ -19,6 +19,8 @@ from {{ package_name }}.params import (
 {% endif %}{% if with_gcp %}    BQ_DATASET,
 {% endif %}    DATA_SOURCE,
     DTYPES_RAW,
+    DUCKDB_DATA_URI,
+    DUCKDB_QUERY,
 {% if with_gcp %}    GCP_PROJECT,
 {% endif %}    LOCAL_DATA_FILE,
     LOCAL_DATA_PATH,
@@ -43,6 +45,7 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
 
     - "demo"       : synthetic dataset, no network access (default)
     - "local"      : local CSV or Parquet file configured by LOCAL_DATA_FILE
+    - "duckdb"     : SQL query on local/cloud Parquet or CSV via DUCKDB_DATA_URI + DUCKDB_QUERY
 {% if with_gcp %}    - "bigquery"   : query against the project's raw table
 {% endif %}{% if with_aws %}    - "s3"         : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
 {% endif %}{% if with_azure %}    - "azure_blob" : download CSV or Parquet blob from Azure Storage (AZURE_STORAGE_CONTAINER + AZURE_DATA_BLOB)
@@ -68,6 +71,14 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
 
         logger.info(f"Loading local raw dataset: {path}")
         return pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
+
+    if DATA_SOURCE == "duckdb":
+        if not DUCKDB_DATA_URI:
+            raise ValueError(
+                "❌ DATA_SOURCE='duckdb' requires DUCKDB_DATA_URI in your .env.\n"
+                "   → Set DUCKDB_DATA_URI to a local path/glob or cloud URI, or set DATA_SOURCE=demo."
+            )
+        return query_with_duckdb(DUCKDB_DATA_URI, DUCKDB_QUERY)
 {% if with_gcp %}
     if DATA_SOURCE == "bigquery":
         if not GCP_PROJECT or not BQ_DATASET:
@@ -117,6 +128,85 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
     raise ValueError(
         f"❌ Unsupported DATA_SOURCE={DATA_SOURCE!r}.\n   → Check DATA_SOURCE in your .env (or set DATA_SOURCE=demo)."
     )
+
+
+{% if with_aws or with_azure %}def _sql_quote(value: str) -> str:
+    """Escape single quotes for SQL string literals inside DuckDB SECRET statements."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+{% endif %}def query_with_duckdb(uri: str, query: str | None = None) -> pd.DataFrame:
+    """Query local or remote Parquet/CSV files directly in SQL via DuckDB."""
+    import duckdb
+
+    with duckdb.connect(database=":memory:") as conn:
+{% if with_aws %}        if uri.startswith("s3://"):
+            try:
+                conn.execute("LOAD httpfs")
+            except duckdb.Error:
+                conn.execute("INSTALL httpfs; LOAD httpfs")
+
+            endpoint = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
+            if endpoint:
+                host = endpoint.removeprefix("https://").removeprefix("http://")
+                use_ssl = "true" if endpoint.startswith("https://") else "false"
+                key_id = os.environ.get("AWS_ACCESS_KEY_ID", "")
+                secret = os.environ.get("AWS_SECRET_ACCESS_KEY", "")
+                conn.execute(
+                    f"CREATE OR REPLACE SECRET ("
+                    f"TYPE S3, KEY_ID {_sql_quote(key_id)}, SECRET {_sql_quote(secret)}, "
+                    f"REGION {_sql_quote(AWS_REGION)}, ENDPOINT {_sql_quote(host)}, "
+                    f"URL_STYLE 'path', USE_SSL {use_ssl})"
+                )
+            else:
+                conn.execute(
+                    f"CREATE OR REPLACE SECRET (TYPE S3, PROVIDER CREDENTIAL_CHAIN, REGION {_sql_quote(AWS_REGION)})"
+                )
+
+{% endif %}{% if with_azure %}        if uri.startswith(("az://", "abfs://")):
+            try:
+                conn.execute("LOAD azure")
+            except duckdb.Error:
+                conn.execute("INSTALL azure; LOAD azure")
+
+            conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+            if conn_str:
+                conn.execute(f"CREATE OR REPLACE SECRET (TYPE AZURE, CONNECTION_STRING {_sql_quote(conn_str)})")
+            elif AZURE_STORAGE_ACCOUNT:
+                conn.execute(
+                    f"CREATE OR REPLACE SECRET (TYPE AZURE, PROVIDER CREDENTIAL_CHAIN, "
+                    f"ACCOUNT_NAME {_sql_quote(AZURE_STORAGE_ACCOUNT)})"
+                )
+            else:
+                conn.execute("CREATE OR REPLACE SECRET (TYPE AZURE, PROVIDER CREDENTIAL_CHAIN)")
+
+{% endif %}{% if with_gcp %}        if uri.startswith("gs://"):
+            import gcsfs
+
+            emulator_host = os.environ.get("STORAGE_EMULATOR_HOST")
+            fs = (
+                gcsfs.GCSFileSystem(
+                    project=GCP_PROJECT or "emulator-project",
+                    token="anon",
+                    endpoint_url=emulator_host,
+                )
+                if emulator_host
+                else gcsfs.GCSFileSystem(project=GCP_PROJECT)
+            )
+            conn.register_filesystem(fs)
+
+{% endif %}        if "://" not in uri and not Path(uri).is_absolute():
+            resolved_uri = str(PROJECT_ROOT / uri)
+        else:
+            resolved_uri = uri
+
+        rel = conn.read_csv(resolved_uri) if resolved_uri.lower().endswith(".csv") else conn.read_parquet(resolved_uri)
+        rel.create_view("raw_data")
+        sql = query or "SELECT * FROM raw_data"
+        logger.info(f"Querying dataset via DuckDB: {resolved_uri}")
+        df = conn.execute(sql).df()
+        logger.info(f"Data loaded via DuckDB, with shape {df.shape}")
+        return df
 
 
 {% if with_gcp %}def get_data_with_cache(

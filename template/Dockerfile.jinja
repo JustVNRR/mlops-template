@@ -2,7 +2,7 @@
 #    The default is what the linter reads: it evaluates this file without the
 #    --build-arg, and a FROM whose ARG is empty is a warning on every build.
 ARG DOCKER_BASE_IMAGE=python:3.12-slim
-FROM ${DOCKER_BASE_IMAGE}
+FROM ${DOCKER_BASE_IMAGE} AS base
 
 # 2. Bring in uv (official static binary). No pip, no requirements.txt:
 #    uv.lock is the single source of truth for versions.
@@ -21,29 +21,45 @@ ENV UV_COMPILE_BYTECODE=1 \
     PATH="/api/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
-# 3. Install DEPENDENCIES FIRST, alone. This layer stays cached as long as
-#    pyproject.toml / uv.lock do not change: editing code does not reinstall
-#    the dependency tree.
-#    README.md is required here because the project metadata references it.
+# README.md is required here because pyproject.toml metadata references it.
 COPY pyproject.toml uv.lock README.md ./
-RUN uv sync --frozen --no-dev --no-install-project
 
-# 4. Copy the config & source code, then install the project itself
-#    (--no-dev and no --all-extras: lean serving image without pytest/ruff/prefect/bigquery)
-#    src layout: the package lives under src/, mirroring the repository.
+# ------------------------------------------------------------------------------
+# Optional training stage (`docker build --target training ...`)
+# Installs [training] extras (including DuckDB) and pre-caches DuckDB cloud
+# extensions so training jobs do not download them at runtime.
+# ------------------------------------------------------------------------------
+FROM base AS training
+
+RUN uv sync --frozen --no-dev --extra training --no-install-project
 COPY config config
 COPY src/{{ package_name }} src/{{ package_name }}
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra training
 
-# 5. Run as a NON-ROOT user.
-#    If the application — or one of its dependencies — is compromised, the
-#    attacker does not gain root inside the container. The venv and the code
-#    remain readable by this user, while models/ and data/ stay writable for
-#    remote model downloads and prediction logs.
 RUN useradd --create-home --uid 1001 appuser && \
     mkdir -p /api/models /api/data && \
     chown -R appuser:appuser /api/models /api/data
 USER appuser
 
-# 6. Start the API (using exec to handle signals properly like CTRL+C)
+{% if with_aws %}RUN python -c "import duckdb; duckdb.execute('INSTALL httpfs')"
+{% elif with_azure %}RUN python -c "import duckdb; duckdb.execute('INSTALL azure')"
+{% endif %}
+CMD ["python", "-m", "{{ package_name }}.interface.main"]
+
+# ------------------------------------------------------------------------------
+# Default serving stage (`docker build .`)
+# Lean production image excluding [training] extras and dev dependencies.
+# ------------------------------------------------------------------------------
+FROM base AS serving
+
+RUN uv sync --frozen --no-dev --no-install-project
+COPY config config
+COPY src/{{ package_name }} src/{{ package_name }}
+RUN uv sync --frozen --no-dev
+
+RUN useradd --create-home --uid 1001 appuser && \
+    mkdir -p /api/models /api/data && \
+    chown -R appuser:appuser /api/models /api/data
+USER appuser
+
 CMD ["sh", "-c", "exec uvicorn {{ package_name }}.api.fast:app --host 0.0.0.0 --port $PORT"]

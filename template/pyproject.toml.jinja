@@ -55,8 +55,10 @@ dependencies = [
 # TRAINING & ORCHESTRATION extras (excluded from the lean serving Docker image).
 [project.optional-dependencies]
 training = [
+  "duckdb>=1.1",
 {% if with_gcp %}  "google-cloud-bigquery>=3.25",
   "db-dtypes>=1.2",
+  "gcsfs>=2024.6",
 {% endif %}{% if with_prefect %}  "prefect>=2.19",
   "python-dateutil>=2.9",   # relativedelta, for the dates the flow computes
   "requests>=2.32",

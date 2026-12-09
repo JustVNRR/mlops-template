@@ -483,6 +483,30 @@ jobs:
           ls models/models/*.joblib
           make run_pred
 
+      - name: Test DuckDB SQL-on-Parquet against emulated GCS (gcsfs)
+        working-directory: ${{ runner.temp }}/gcp
+        env:
+          DATA_SOURCE: duckdb
+          DUCKDB_DATA_URI: gs://ci-test-bucket/data/raw.parquet
+          DUCKDB_QUERY: SELECT numeric_feature_1, target FROM raw_data WHERE target > 0
+          STORAGE_EMULATOR_HOST: http://localhost:4443
+        run: |
+          uv run python -c "
+          import tempfile
+          from google.auth.credentials import AnonymousCredentials
+          from google.cloud import storage
+          from ${PACKAGE_NAME}.ml_logic.data import get_raw_data
+          from ${PACKAGE_NAME}.ml_logic.demo_data import generate_demo_data
+          df = generate_demo_data(25, seed=7)
+          with tempfile.NamedTemporaryFile(suffix='.parquet') as tmp:
+              df.to_parquet(tmp.name, index=False)
+              client = storage.Client(project='ci-project', credentials=AnonymousCredentials())
+              client.bucket('ci-test-bucket').blob('data/raw.parquet').upload_from_filename(tmp.name)
+          res = get_raw_data()
+          assert list(res.columns) == ['numeric_feature_1', 'target'], res.columns
+          assert len(res) > 0
+          "
+
       - name: Build serving image and test Docker startup loading model from GCS
         working-directory: ${{ runner.temp }}/gcp
         run: |
@@ -604,6 +628,32 @@ jobs:
           ls models/models/*.joblib
           make run_pred
 
+      - name: Test DuckDB SQL-on-Parquet against Moto S3 (httpfs)
+        working-directory: ${{ runner.temp }}/aws
+        env:
+          DATA_SOURCE: duckdb
+          DUCKDB_DATA_URI: s3://ci-test-bucket/data/raw.parquet
+          DUCKDB_QUERY: SELECT numeric_feature_1, target FROM raw_data WHERE target > 0
+          AWS_REGION: eu-west-1
+          AWS_ENDPOINT_URL: http://localhost:5000
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+        run: |
+          uv run python -c "
+          from ${PACKAGE_NAME}.ml_logic.data import get_raw_data, upload_data_to_s3
+          from ${PACKAGE_NAME}.ml_logic.demo_data import generate_demo_data
+          upload_data_to_s3(generate_demo_data(25, seed=7), 'ci-test-bucket', 'data/raw.parquet')
+          res = get_raw_data()
+          assert list(res.columns) == ['numeric_feature_1', 'target'], res.columns
+          assert len(res) > 0
+          "
+
+      - name: Build training image and verify pre-cached DuckDB httpfs offline
+        working-directory: ${{ runner.temp }}/aws
+        run: |
+          docker build --target training --build-arg DOCKER_BASE_IMAGE=python:3.12-slim --tag train:aws-ci .
+          docker run --rm --network none train:aws-ci python -c "import duckdb; duckdb.execute('LOAD httpfs')"
+
       - name: Build serving image and test Docker startup loading model from S3
         working-directory: ${{ runner.temp }}/aws
         run: |
@@ -723,6 +773,29 @@ jobs:
           make run_evaluate
           ls models/models/*.joblib
           make run_pred
+
+      - name: Test DuckDB SQL-on-Parquet against Azurite Blob Storage
+        working-directory: ${{ runner.temp }}/azure
+        env:
+          DATA_SOURCE: duckdb
+          DUCKDB_DATA_URI: az://ci-test-models/data/raw.parquet
+          DUCKDB_QUERY: SELECT numeric_feature_1, target FROM raw_data WHERE target > 0
+          AZURE_STORAGE_CONNECTION_STRING: ${{ env.AZURITE_CONN }}
+        run: |
+          uv run python -c "
+          from ${PACKAGE_NAME}.ml_logic.data import get_raw_data, upload_data_to_azure
+          from ${PACKAGE_NAME}.ml_logic.demo_data import generate_demo_data
+          upload_data_to_azure(generate_demo_data(25, seed=7), 'ci-test-models', 'data/raw.parquet')
+          res = get_raw_data()
+          assert list(res.columns) == ['numeric_feature_1', 'target'], res.columns
+          assert len(res) > 0
+          "
+
+      - name: Build training image and verify pre-cached DuckDB azure extension offline
+        working-directory: ${{ runner.temp }}/azure
+        run: |
+          docker build --target training --build-arg DOCKER_BASE_IMAGE=python:3.12-slim --tag train:azure-ci .
+          docker run --rm --network none train:azure-ci python -c "import duckdb; duckdb.execute('LOAD azure')"
 
       - name: Build serving image and test Docker startup loading model from Azurite
         working-directory: ${{ runner.temp }}/azure

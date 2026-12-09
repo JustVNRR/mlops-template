@@ -234,3 +234,42 @@ def test_get_raw_data_unsupported_source_raises(monkeypatch):
 
     with pytest.raises(ValueError, match="Unsupported DATA_SOURCE"):
         get_raw_data()
+
+
+def test_get_raw_data_duckdb_local_parquet_and_glob(tmp_path, monkeypatch):
+    generate_demo_data(10, seed=1).to_parquet(tmp_path / "part_1.parquet", index=False)
+    generate_demo_data(8, seed=2).to_parquet(tmp_path / "part_2.parquet", index=False)
+
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "duckdb")
+    monkeypatch.setattr(data_module, "DUCKDB_DATA_URI", str(tmp_path / "*.parquet"))
+    monkeypatch.setattr(data_module, "DUCKDB_QUERY", None)
+
+    loaded = get_raw_data()
+    assert len(loaded) == 18
+
+
+def test_get_raw_data_duckdb_custom_sql_filter(tmp_path, monkeypatch):
+    sample = generate_demo_data(40, seed=3)
+    parquet_path = tmp_path / "raw.parquet"
+    sample.to_parquet(parquet_path, index=False)
+
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "duckdb")
+    monkeypatch.setattr(data_module, "DUCKDB_DATA_URI", str(parquet_path))
+    monkeypatch.setattr(
+        data_module,
+        "DUCKDB_QUERY",
+        "SELECT numeric_feature_1, target FROM raw_data WHERE numeric_feature_1 > 10",
+    )
+
+    loaded = get_raw_data()
+    assert list(loaded.columns) == ["numeric_feature_1", "target"]
+    assert (loaded["numeric_feature_1"] > 10).all()
+    assert len(loaded) == int((sample["numeric_feature_1"] > 10).sum())
+
+
+def test_get_raw_data_duckdb_requires_uri(monkeypatch):
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "duckdb")
+    monkeypatch.setattr(data_module, "DUCKDB_DATA_URI", None)
+
+    with pytest.raises(ValueError, match="DUCKDB_DATA_URI"):
+        get_raw_data()

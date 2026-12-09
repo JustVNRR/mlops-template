@@ -113,8 +113,10 @@ commented contract). The variables that matter at startup:
 | Variable | Default | Purpose |
 |---|---|---|
 | `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_azure %}, `azure_blob`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
-| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic), `local` (`LOCAL_DATA_FILE`){% if with_gcp %}, or `bigquery`{% elif with_aws %}, or `s3`{% elif with_azure %}, or `azure_blob`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic), `local` (`LOCAL_DATA_FILE`), `duckdb` (`DUCKDB_DATA_URI`){% if with_gcp %}, or `bigquery`{% elif with_aws %}, or `s3`{% elif with_azure %}, or `azure_blob`{% endif %} |
 | `LOCAL_DATA_FILE` | — | Path to a local `.csv` or `.parquet` file when `DATA_SOURCE=local` |
+| `DUCKDB_DATA_URI` | — | Local path/glob{% if with_gcp %} or `gs://`{% elif with_aws %} or `s3://`{% elif with_azure %} or `az://`{% endif %} Parquet/CSV URI when `DATA_SOURCE=duckdb` |
+| `DUCKDB_QUERY` | `SELECT * FROM raw_data` | Optional SQL query executed by DuckDB against the `raw_data` view |
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
 {% if with_prefect %}| `MAE_THRESHOLD` | `config/train.yaml` (`3.0`) | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
@@ -231,6 +233,14 @@ make test_api_cloud
 same image with `src/` mounted and `--reload`, so a code change needs no
 rebuild — the image just has to exist once (`make docker_build_local`).
 `docker compose down` removes it.
+{% if with_aws or with_azure %}
+To build the training container image with `[training]` extras and pre-cached
+DuckDB cloud extensions:
+
+```bash
+docker build --target training -t {{ package_name | replace('_', '-') }}-train:latest .
+```
+{% endif %}
 
 ### Tests
 

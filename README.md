@@ -242,12 +242,15 @@ The root CI (`.github/workflows/ci.yml`) also validates generated projects
 against:
 - `terraform init -backend=false`, `terraform validate`, and `terraform fmt -check` (GCP, AWS, and Azure templates)
 - `actionlint` on all generated GitHub Actions workflows
-- `fsouza/fake-gcs-server` for end-to-end GCS SDK roundtrips and a Docker
-  serving smoke test loading a model directly from emulated GCS (`MODEL_TARGET=gcs`)
+- `fsouza/fake-gcs-server` for end-to-end GCS SDK roundtrips, DuckDB `gs://` SQL
+  queries (`gcsfs`), and a Docker serving smoke test loading a model directly
+  from emulated GCS (`MODEL_TARGET=gcs`)
 - `moto_server` for end-to-end `boto3` S3 roundtrips (`@mock_aws` unit tests + HTTP
-  emulator) and a Docker serving smoke test loading a model from S3 (`MODEL_TARGET=s3`)
+  emulator), DuckDB `s3://` SQL queries (`httpfs`), and Docker training/serving
+  smoke tests (`--target training` pre-cached extensions + `MODEL_TARGET=s3`)
 - `mcr.microsoft.com/azure-storage/azurite` for end-to-end `azure-storage-blob`
-  roundtrips and a Docker serving smoke test loading a model from Azurite (`MODEL_TARGET=azure_blob`)
+  roundtrips, DuckDB `az://` SQL queries, and Docker training/serving smoke tests
+  (`--target training` pre-cached extensions + `MODEL_TARGET=azure_blob`)
 
 One job generates a project from hostile answers — a quote, a backslash, a
 triple quote — and checks that each one comes back verbatim. An escaping bug is
