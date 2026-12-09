@@ -331,6 +331,12 @@ def load_data_to_bq(
     return boto3.client("s3", region_name=AWS_REGION, endpoint_url=endpoint_url)
 
 
+def _athena_client():
+    """Return an Athena client, honoring AWS_ENDPOINT_URL when set (e.g. Moto/LocalStack)."""
+    endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
+    return boto3.client("athena", region_name=AWS_REGION, endpoint_url=endpoint_url)
+
+
 def get_data_from_s3_with_cache(bucket: str, key: str, cache_path: Path) -> pd.DataFrame:
     """Download an object (.parquet or .csv) from S3, using `cache_path` when present."""
     if cache_path.is_file():
@@ -371,7 +377,7 @@ def get_data_from_athena_with_cache(
         logger.info(f"Load Athena query data from local cache: {cache_path}")
         return pd.read_csv(cache_path)
 
-    athena = boto3.client("athena", region_name=AWS_REGION)
+    athena = _athena_client()
     start_kwargs: dict[str, object] = {
         "QueryString": query,
         "QueryExecutionContext": {"Database": database},
