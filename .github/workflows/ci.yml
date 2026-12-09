@@ -227,7 +227,7 @@ jobs:
 
       - name: Container logs
         if: always()
-        run: docker logs api-ci 2>/dev/null || true
+        run: docker logs api-ci 2>&1 || true
 
   reduced:
     name: Reduced projects
@@ -473,7 +473,7 @@ jobs:
       - name: Container logs
         if: always()
         run: |
-          docker logs api-gcs-ci 2>/dev/null || true
+          docker logs api-gcs-ci 2>&1 || true
           docker rm -f api-gcs-ci fake-gcs 2>/dev/null || true
 
   # The answers are free text, and they land in files that have a syntax of

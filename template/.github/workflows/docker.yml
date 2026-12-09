@@ -87,4 +87,4 @@ jobs:
 
       - name: Container logs
         if: always()
-        run: docker logs api-ci 2>/dev/null || true
+        run: docker logs api-ci 2>&1 || true

@@ -38,8 +38,11 @@ RUN uv sync --frozen --no-dev
 # 5. Run as a NON-ROOT user.
 #    If the application — or one of its dependencies — is compromised, the
 #    attacker does not gain root inside the container. The venv and the code
-#    remain readable by this user.
-RUN useradd --create-home --uid 1001 appuser
+#    remain readable by this user, while models/ and data/ stay writable for
+#    remote model downloads and prediction logs.
+RUN useradd --create-home --uid 1001 appuser && \
+    mkdir -p /api/models /api/data && \
+    chown -R appuser:appuser /api/models /api/data
 USER appuser
 
 # 6. Start the API (using exec to handle signals properly like CTRL+C)
