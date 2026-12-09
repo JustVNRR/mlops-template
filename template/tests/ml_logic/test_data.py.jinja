@@ -3,9 +3,11 @@ import pandas as pd
 import pandera.errors
 import pytest
 
+from {{ package_name }}.ml_logic import data as data_module
 from {{ package_name }}.ml_logic.data import (
     clean_data,
     compute_data_hash,
+    get_raw_data,
     load_processed_data,
     save_processed_data,
     split_data,
@@ -178,3 +180,57 @@ def test_validate_processed_data_rejects_out_of_range_and_missing_columns():
     missing_col = df.drop(columns=["numeric_feature_2"])
     with pytest.raises(pandera.errors.SchemaErrors):
         validate_processed_data(missing_col)
+
+
+# ==============================================================================
+# RAW DATA SOURCES (LOCAL & FALLBACK)
+# ==============================================================================
+
+
+def test_get_raw_data_local_csv(tmp_path, monkeypatch):
+    sample = generate_demo_data(15)
+    csv_path = tmp_path / "raw.csv"
+    sample.to_csv(csv_path, index=False)
+
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "local")
+    monkeypatch.setattr(data_module, "LOCAL_DATA_FILE", str(csv_path))
+
+    loaded = get_raw_data()
+    assert len(loaded) == 15
+    assert list(loaded.columns) == list(sample.columns)
+
+
+def test_get_raw_data_local_parquet(tmp_path, monkeypatch):
+    sample = generate_demo_data(12)
+    parquet_path = tmp_path / "raw.parquet"
+    sample.to_parquet(parquet_path, index=False)
+
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "local")
+    monkeypatch.setattr(data_module, "LOCAL_DATA_FILE", str(parquet_path))
+
+    loaded = get_raw_data()
+    assert len(loaded) == 12
+    assert list(loaded.columns) == list(sample.columns)
+
+
+def test_get_raw_data_local_requires_file_setting(monkeypatch):
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "local")
+    monkeypatch.setattr(data_module, "LOCAL_DATA_FILE", None)
+
+    with pytest.raises(ValueError, match="LOCAL_DATA_FILE"):
+        get_raw_data()
+
+
+def test_get_raw_data_local_missing_file_raises(tmp_path, monkeypatch):
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "local")
+    monkeypatch.setattr(data_module, "LOCAL_DATA_FILE", str(tmp_path / "missing.parquet"))
+
+    with pytest.raises(FileNotFoundError, match="LOCAL_DATA_FILE"):
+        get_raw_data()
+
+
+def test_get_raw_data_unsupported_source_raises(monkeypatch):
+    monkeypatch.setattr(data_module, "DATA_SOURCE", "unknown_source")
+
+    with pytest.raises(ValueError, match="Unsupported DATA_SOURCE"):
+        get_raw_data()

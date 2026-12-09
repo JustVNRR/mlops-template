@@ -4,10 +4,7 @@ import hashlib
 
 {% if with_aws %}import boto3
 {% endif %}import pandas as pd
-{% if with_azure %}from azure.identity import DefaultAzureCredential
-from azure.storage.blob import BlobServiceClient
-{% endif %}{% if with_gcp %}from google.cloud import bigquery
-{% endif %}from loguru import logger
+from loguru import logger
 
 from {{ package_name }}.ml_logic.demo_data import generate_demo_data
 from {{ package_name }}.ml_logic.schema import validate_processed_data
@@ -23,7 +20,9 @@ from {{ package_name }}.params import (
 {% endif %}    DATA_SOURCE,
     DTYPES_RAW,
 {% if with_gcp %}    GCP_PROJECT,
-{% endif %}    LOCAL_DATA_PATH,
+{% endif %}    LOCAL_DATA_FILE,
+    LOCAL_DATA_PATH,
+    PROJECT_ROOT,
 {% if with_aws %}    S3_BUCKET,
     S3_DATA_KEY,
 {% endif %}    TARGET_COLUMN,
@@ -42,40 +41,85 @@ def get_raw_data(min_date: str | None = None, max_date: str | None = None) -> pd
     """
     Load raw data from the source configured by DATA_SOURCE.
 
-    - "demo"     : synthetic dataset, no network access (default)
-{% if with_gcp %}    - "bigquery" : query against the project's raw table
-{% endif %}{% if with_aws %}    - "s3"       : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
+    - "demo"       : synthetic dataset, no network access (default)
+    - "local"      : local CSV or Parquet file configured by LOCAL_DATA_FILE
+{% if with_gcp %}    - "bigquery"   : query against the project's raw table
+{% endif %}{% if with_aws %}    - "s3"         : download CSV or Parquet object from S3 (S3_BUCKET + S3_DATA_KEY)
 {% endif %}{% if with_azure %}    - "azure_blob" : download CSV or Parquet blob from Azure Storage (AZURE_STORAGE_CONTAINER + AZURE_DATA_BLOB)
 {% endif %}    """
     if DATA_SOURCE == "demo":
         logger.info("Generating the demonstration dataset...")
         return generate_demo_data()
-{% if with_gcp %}
-    # --- DATA_SOURCE == "bigquery" ---
-    if not GCP_PROJECT or not BQ_DATASET:
-        raise ValueError(
-            "❌ DATA_SOURCE='bigquery' requires GCP_PROJECT and BQ_DATASET in your .env.\n"
-            "   → Fill them in, or set DATA_SOURCE=demo to work offline."
-        )
 
-    # TODO: adapt this query to the columns of YOUR raw table, then return the
-    #       result of get_data_with_cache():
-    #
-    #   query = f\"\"\"
-    #       SELECT {', '.join(COLUMN_NAMES_RAW)}
-    #       FROM `{GCP_PROJECT}.{BQ_DATASET}.raw_data`
-    #       WHERE date BETWEEN '{min_date}' AND '{max_date}'
-    #   \"\"\"
-    #   cache_path = LOCAL_DATA_PATH / "raw" / f"raw_{min_date}_{max_date}.csv"
-    #   return get_data_with_cache(GCP_PROJECT, query, cache_path)
-    raise NotImplementedError(
-        "❌ DATA_SOURCE='bigquery': the query against your raw table still has to be written.\n"
-        "   → Complete the TODO above in ml_logic/data.py,\n"
-        "     or set DATA_SOURCE=demo in your .env to use the demonstration dataset."
+    if DATA_SOURCE == "local":
+        if not LOCAL_DATA_FILE:
+            raise ValueError(
+                "❌ DATA_SOURCE='local' requires LOCAL_DATA_FILE in your .env.\n"
+                "   → Set LOCAL_DATA_FILE to a .csv or .parquet path, or set DATA_SOURCE=demo."
+            )
+
+        path = Path(LOCAL_DATA_FILE)
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"❌ LOCAL_DATA_FILE not found: {path}\n   → Check the path in your .env, or set DATA_SOURCE=demo."
+            )
+
+        logger.info(f"Loading local raw dataset: {path}")
+        return pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path)
+{% if with_gcp %}
+    if DATA_SOURCE == "bigquery":
+        if not GCP_PROJECT or not BQ_DATASET:
+            raise ValueError(
+                "❌ DATA_SOURCE='bigquery' requires GCP_PROJECT and BQ_DATASET in your .env.\n"
+                "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+            )
+
+        # TODO: adapt this query to the columns of YOUR raw table, then return the
+        #       result of get_data_with_cache():
+        #
+        #   query = f\"\"\"
+        #       SELECT {', '.join(COLUMN_NAMES_RAW)}
+        #       FROM `{GCP_PROJECT}.{BQ_DATASET}.raw_data`
+        #       WHERE date BETWEEN '{min_date}' AND '{max_date}'
+        #   \"\"\"
+        #   cache_path = LOCAL_DATA_PATH / "raw" / f"raw_{min_date}_{max_date}.csv"
+        #   return get_data_with_cache(GCP_PROJECT, query, cache_path)
+        raise NotImplementedError(
+            "❌ DATA_SOURCE='bigquery': the query against your raw table still has to be written.\n"
+            "   → Complete the TODO above in ml_logic/data.py,\n"
+            "     or set DATA_SOURCE=demo in your .env to use the demonstration dataset."
+        )
+{% endif %}{% if with_aws %}
+    if DATA_SOURCE == "s3":
+        if not S3_BUCKET or not S3_DATA_KEY:
+            raise ValueError(
+                "❌ DATA_SOURCE='s3' requires S3_BUCKET and S3_DATA_KEY in your .env.\n"
+                "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+            )
+
+        cache_path = LOCAL_DATA_PATH / "raw" / Path(S3_DATA_KEY).name
+        return get_data_from_s3_with_cache(S3_BUCKET, S3_DATA_KEY, cache_path)
+{% endif %}{% if with_azure %}
+    if DATA_SOURCE == "azure_blob":
+        conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
+        if not AZURE_STORAGE_CONTAINER or not AZURE_DATA_BLOB or not (conn_str or AZURE_STORAGE_ACCOUNT):
+            raise ValueError(
+                "❌ DATA_SOURCE='azure_blob' requires AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB and "
+                "AZURE_STORAGE_ACCOUNT (or AZURE_STORAGE_CONNECTION_STRING) in your .env.\n"
+                "   → Fill them in, or set DATA_SOURCE=demo to work offline."
+            )
+
+        cache_path = LOCAL_DATA_PATH / "raw" / Path(AZURE_DATA_BLOB).name
+        return get_data_from_azure_with_cache(AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB, cache_path)
+{% endif %}
+    raise ValueError(
+        f"❌ Unsupported DATA_SOURCE={DATA_SOURCE!r}.\n   → Check DATA_SOURCE in your .env (or set DATA_SOURCE=demo)."
     )
 
 
-def get_data_with_cache(
+{% if with_gcp %}def get_data_with_cache(
     gcp_project: str,
     query: str,
     cache_path: Path,
@@ -89,6 +133,8 @@ def get_data_with_cache(
         logger.info("Load data from local CSV...")
         df = pd.read_csv(cache_path, header="infer" if data_has_header else None)
     else:
+        from google.cloud import bigquery
+
         logger.info("Load data from BigQuery server...")
         client = bigquery.Client(project=gcp_project)
         query_job = client.query(query)
@@ -116,6 +162,8 @@ def load_data_to_bq(
     - Save the DataFrame to BigQuery
     - Empty the table beforehand if `truncate` is True, append otherwise
     """
+    from google.cloud import bigquery
+
     assert isinstance(data, pd.DataFrame)
     full_table_name = f"{gcp_project}.{bq_dataset}.{table}"
     logger.info(f"Save data to BigQuery @ {full_table_name}...")
@@ -139,18 +187,9 @@ def load_data_to_bq(
     job.result()  # wait for the job to complete
 
     logger.info(f"Data saved to bigquery, with shape {data.shape}")
-{% endif %}{% if with_aws %}
-    if not S3_BUCKET or not S3_DATA_KEY:
-        raise ValueError(
-            "❌ DATA_SOURCE='s3' requires S3_BUCKET and S3_DATA_KEY in your .env.\n"
-            "   → Fill them in, or set DATA_SOURCE=demo to work offline."
-        )
-
-    cache_path = LOCAL_DATA_PATH / "raw" / Path(S3_DATA_KEY).name
-    return get_data_from_s3_with_cache(S3_BUCKET, S3_DATA_KEY, cache_path)
 
 
-def _s3_client():
+{% endif %}{% if with_aws %}def _s3_client():
     """Return an S3 client, honoring AWS_ENDPOINT_URL when set (e.g. Moto/LocalStack)."""
     endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or AWS_ENDPOINT_URL
     return boto3.client("s3", region_name=AWS_REGION, endpoint_url=endpoint_url)
@@ -182,21 +221,13 @@ def upload_data_to_s3(data: pd.DataFrame, bucket: str, key: str) -> None:
 
     _s3_client().upload_file(str(local_tmp), bucket, key)
     logger.info(f"Data uploaded to s3://{bucket}/{key} (shape {data.shape})")
-{% endif %}{% if with_azure %}
-    conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
-    if not AZURE_STORAGE_CONTAINER or not AZURE_DATA_BLOB or not (conn_str or AZURE_STORAGE_ACCOUNT):
-        raise ValueError(
-            "❌ DATA_SOURCE='azure_blob' requires AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB and "
-            "AZURE_STORAGE_ACCOUNT (or AZURE_STORAGE_CONNECTION_STRING) in your .env.\n"
-            "   → Fill them in, or set DATA_SOURCE=demo to work offline."
-        )
-
-    cache_path = LOCAL_DATA_PATH / "raw" / Path(AZURE_DATA_BLOB).name
-    return get_data_from_azure_with_cache(AZURE_STORAGE_CONTAINER, AZURE_DATA_BLOB, cache_path)
 
 
-def _blob_service_client() -> BlobServiceClient:
+{% endif %}{% if with_azure %}def _blob_service_client():
     """Return an Azure BlobServiceClient using connection string or DefaultAzureCredential."""
+    from azure.identity import DefaultAzureCredential
+    from azure.storage.blob import BlobServiceClient
+
     conn_str = os.environ.get("AZURE_STORAGE_CONNECTION_STRING") or AZURE_STORAGE_CONNECTION_STRING
     if conn_str:
         return BlobServiceClient.from_connection_string(conn_str)
@@ -236,9 +267,9 @@ def upload_data_to_azure(data: pd.DataFrame, container: str, blob_name: str) -> 
     with open(local_tmp, "rb") as handle:
         container_client.upload_blob(name=blob_name, data=handle, overwrite=True)
     logger.info(f"Data uploaded to az://{container}/{blob_name} (shape {data.shape})")
-{% endif %}
 
-# ==============================================================================
+
+{% endif %}# ==============================================================================
 # 🧹 CLEANING
 # ==============================================================================
 def clean_data(df: pd.DataFrame) -> pd.DataFrame:

@@ -100,7 +100,7 @@ environment variables and README sections omitted completely.
 
 | Choice | What it brings | Unselected, the project loses |
 |---|---|---|
-| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, a training VM, Cloud Run, Artifact Registry, Terraform IaC, WIF CD workflow | `make/{gcp,bigquery,vm,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, GCP dependencies & tests, `DATA_SOURCE=bigquery` |
+| `gcp` (`cloud_provider`) | BigQuery, Cloud Storage, Cloud Run, Artifact Registry, Terraform IaC, WIF CD workflow | `make/{gcp,bigquery,cloudrun,artifact_registry,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, GCP dependencies & tests, `DATA_SOURCE=bigquery` |
 | `aws` (`cloud_provider`) | S3 data & model registry, ECR, App Runner API, ECS Fargate training, Terraform IaC, OIDC CD workflow | `make/{aws,ecr,apprunner,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, `boto3`/`moto` & AWS tests, `DATA_SOURCE=s3` |
 | `azure` (`cloud_provider`) | Azure Blob Storage data & model registry, ACR, Container Apps API & Job, Terraform IaC, OIDC CD workflow | `make/{azure,acr,container_apps,terraform}.mk`, `infra/terraform/`, `.github/workflows/deploy.yml`, Azure SDKs & tests, `DATA_SOURCE=azure_blob` |
 | `mlflow` (`modules`) | experiment tracking, model registry, aliases | the MLflow half of `registry.py`, the `@mlflow_run` decorators, the promotion step of the workflow |

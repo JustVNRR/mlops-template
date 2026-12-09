@@ -9,12 +9,6 @@ gcp_project_list: ## List all GCP projects available to your account
 	# gcloud projects list --format="value(projectId)" # lists only IDs
 	# gcloud config get-value project # shows only the active project ID
 
-gcp_enable_compute: ## Enable the Compute Engine API for the project
-	$(call check_vars, GCP_PROJECT)
-	$(call confirm_action, Enable the Compute Engine API, GCP_PROJECT)
-	@echo "⚙️ Enabling Compute Engine API..."
-	gcloud services enable compute.googleapis.com --project=$(GCP_PROJECT)
-
 gcs_list_buckets: ## List all Cloud Storage buckets in the project
 	$(call check_vars, GCP_PROJECT)
 	@echo "🪣 Listing Cloud Storage buckets..."
@@ -38,17 +32,14 @@ iam_setup_service_account: ## Create the Service Account and assign IAM roles
 	$(call check_vars, SA_NAME GCP_PROJECT)
 	$(call confirm_action, Create the service account and its IAM roles, SA_NAME SA_EMAIL GCP_PROJECT)
 	@# Describe first, create only when absent - same shape as
-	@# artifact_registry_create, for the same reason: `|| true` reported every
-	@# failure (permission denied, API not enabled, name already taken) as a
-	@# success, and the two bindings below then failed on an account that was
-	@# never created. `vm_create` depends on this target, so the VM was built
-	@# anyway, with a service account that did not exist.
+	@# artifact_registry_create: `|| true` would report every failure
+	@# (permission denied, API not enabled, name already taken) as a success.
 	@if gcloud iam service-accounts describe "$(SA_EMAIL)" --project="$(GCP_PROJECT)" >/dev/null 2>&1; then \
 		echo "ℹ️  Service account $(SA_EMAIL) already exists."; \
 	else \
 		echo "🤖 Creating Service Account $(SA_NAME)..."; \
 		gcloud iam service-accounts create $(SA_NAME) \
-			--display-name="Service Account for $(INSTANCE) VM" \
+			--display-name="Runtime Service Account $(SA_NAME)" \
 			--project=$(GCP_PROJECT); \
 	fi
 	@echo "🔐 Adding BigQuery Data Editor role..."

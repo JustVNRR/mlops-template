@@ -43,6 +43,7 @@
    "source": [
     "# `get_raw_data()` dispatches on DATA_SOURCE. Out of the box it returns the\n",
     "# demonstration dataset, so this notebook runs with no account and no data file.\n",
+    "# Set DATA_SOURCE=local and LOCAL_DATA_FILE=path/to/file.parquet to load a local file.\n",
 {% if with_gcp %}    "# Set DATA_SOURCE=bigquery in .env to read from your own table instead.\n",
 {% elif with_aws %}    "# Set DATA_SOURCE=s3 and S3_BUCKET / S3_DATA_KEY in .env to load from S3 instead.\n",
 {% elif with_azure %}    "# Set DATA_SOURCE=azure_blob and AZURE_STORAGE_CONTAINER / AZURE_DATA_BLOB in .env to load from Azure Storage.\n",

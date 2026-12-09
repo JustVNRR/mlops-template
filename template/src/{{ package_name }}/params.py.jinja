@@ -64,7 +64,7 @@ def load_train_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
 # ⚙️ TYPED ENVIRONMENT SETTINGS (pydantic-settings)
 # ==============================================================================
 ModelTarget = Literal["local"{% if with_gcp %}, "gcs"{% endif %}{% if with_aws %}, "s3"{% endif %}{% if with_azure %}, "azure_blob"{% endif %}{% if with_mlflow %}, "mlflow"{% endif %}]
-DataSource = Literal["demo"{% if with_gcp %}, "bigquery"{% endif %}{% if with_aws %}, "s3"{% endif %}{% if with_azure %}, "azure_blob"{% endif %}]
+DataSource = Literal["demo", "local"{% if with_gcp %}, "bigquery"{% endif %}{% if with_aws %}, "s3"{% endif %}{% if with_azure %}, "azure_blob"{% endif %}]
 LogLevel = Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"]
 LogFormat = Literal["console", "json"]
 
@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     chunk_size: int = 100_000
     model_target: ModelTarget = "local"
     data_source: DataSource = "demo"
+    local_data_file: str | None = None
 
 {% if with_gcp %}    # --- GCP infrastructure ---
     gcp_project: str | None = None
@@ -90,7 +91,6 @@ class Settings(BaseSettings):
     bq_dataset: str | None = None
     bq_region: str | None = None
     bucket_name: str | None = None
-    instance: str | None = None
     cloudrun_memory: str | None = None
 
 {% endif %}{% if with_aws %}    # --- AWS infrastructure ---
@@ -169,13 +169,13 @@ DATA_SIZE = settings.data_size
 CHUNK_SIZE = settings.chunk_size
 MODEL_TARGET = settings.model_target
 DATA_SOURCE = settings.data_source
+LOCAL_DATA_FILE = settings.local_data_file
 
 {% if with_gcp %}GCP_PROJECT = settings.gcp_project
 GCP_REGION = settings.gcp_region
 BQ_DATASET = settings.bq_dataset
 BQ_REGION = settings.bq_region
 BUCKET_NAME = settings.bucket_name
-INSTANCE = settings.instance
 CLOUDRUN_MEMORY = settings.cloudrun_memory
 
 {% endif %}{% if with_aws %}AWS_REGION = settings.aws_region

@@ -41,6 +41,15 @@ aca_logs: ## Stream recent logs from the Container App
 		--resource-group $(AZURE_RESOURCE_GROUP) \
 		--tail 50
 
+aca_delete: ## Delete the Azure Container App and take the API offline
+	$(call check_vars, AZURE_RESOURCE_GROUP ACA_APP_NAME)
+	$(call confirm_action, Delete the Azure Container App, AZURE_RESOURCE_GROUP ACA_APP_NAME)
+	@echo "🗑️ Deleting Container App $(ACA_APP_NAME)..."
+	az containerapp delete \
+		--name $(ACA_APP_NAME) \
+		--resource-group $(AZURE_RESOURCE_GROUP) \
+		--yes
+
 aca_job_run: ## Start the containerized training job on Azure Container Apps
 	$(call check_vars, AZURE_RESOURCE_GROUP ACA_APP_NAME)
 	$(call confirm_action, Start Azure Container Apps training job, AZURE_RESOURCE_GROUP ACA_APP_NAME)

@@ -225,6 +225,9 @@ jobs:
           fi
           echo "✅ /predict answers 503 with no model, as the README says"
 
+      - name: Check lean serving image imports ml_logic.data without training extras
+        run: docker run --rm api:ci python -c "import ${PACKAGE_NAME}.ml_logic.data"
+
       - name: Container logs
         if: always()
         run: docker logs api-ci 2>&1 || true
@@ -261,12 +264,11 @@ jobs:
       - name: Check the optional files went and the container stayed
         working-directory: ${{ runner.temp }}/minimal
         run: |
-          for f in make/gcp.mk make/bigquery.mk make/vm.mk make/cloudrun.mk \
+          for f in make/gcp.mk make/bigquery.mk make/cloudrun.mk \
                    make/artifact_registry.mk make/aws.mk make/ecr.mk make/apprunner.mk \
                    make/azure.mk make/acr.mk make/container_apps.mk \
                    make/terraform.mk make/monitoring.mk \
                    infra/terraform/main.tf \
-                   scripts/setup_vm.sh \
                    tests/infrastructure/test_gcp_setup.py \
                    tests/infrastructure/test_aws_setup.py \
                    tests/infrastructure/test_azure_setup.py \

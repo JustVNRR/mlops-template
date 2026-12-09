@@ -17,7 +17,7 @@ Generated from the
 | **uv** | Python environments and dependencies | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | **Docker** | Step 2 of the API tests, and the image build | [Docker Desktop](https://www.docker.com/products/docker-desktop/) |
 | **git** | Obviously | — |
-{% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `vm.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
+{% if with_gcp %}| **gcloud CLI** | Everything under `make/gcp.mk`, `bigquery.mk`, `cloudrun.mk`, `artifact_registry.mk` | [Install](https://cloud.google.com/sdk/docs/install) |
 {% elif with_aws %}| **AWS CLI v2** | Everything under `make/aws.mk`, `ecr.mk`, `apprunner.mk` | [Install](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) |
 {% elif with_azure %}| **Azure CLI** | Everything under `make/azure.mk`, `acr.mk`, `container_apps.mk` | [Install](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli) |
 {% endif %}
@@ -90,7 +90,6 @@ predictions. Replace the pieces one at a time with your own afterwards (see
 ├── notebooks/                 # exploration + API usage
 ├── models/                    # local registry (git-ignored)
 {% if with_gcp %}├── infra/terraform/           # declarative GCP IaC (API, Bucket, BQ, Cloud Run Service & Job)
-├── scripts/                   # VM provisioning
 {% elif with_aws %}├── infra/terraform/           # declarative AWS IaC (S3, ECR, IAM, App Runner Service & ECS Task)
 {% elif with_azure %}├── infra/terraform/           # declarative Azure IaC (Storage, ACR, Identity, Container App & Job)
 {% endif %}{% if with_prefect %}├── prefect.yaml               # scheduled Prefect 3 deployment manifest
@@ -114,7 +113,8 @@ commented contract). The variables that matter at startup:
 | Variable | Default | Purpose |
 |---|---|---|
 | `MODEL_TARGET` | `local` | Where models are stored: `local`{% if with_gcp %}, `gcs`{% endif %}{% if with_aws %}, `s3`{% endif %}{% if with_azure %}, `azure_blob`{% endif %}{% if with_mlflow %}, `mlflow`{% endif %} |
-| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic){% if with_gcp %} or `bigquery`{% elif with_aws %} or `s3`{% elif with_azure %} or `azure_blob`{% endif %} |
+| `DATA_SOURCE` | `demo` | Data source: `demo` (synthetic), `local` (`LOCAL_DATA_FILE`){% if with_gcp %}, or `bigquery`{% elif with_aws %}, or `s3`{% elif with_azure %}, or `azure_blob`{% endif %} |
+| `LOCAL_DATA_FILE` | — | Path to a local `.csv` or `.parquet` file when `DATA_SOURCE=local` |
 | `DATA_SIZE` | `2000` | Size of the synthetic dataset (`1k`, `200k`, `all`…) |
 {% if with_prefect %}| `MAE_THRESHOLD` | `config/train.yaml` (`3.0`) | Quality bar below which a model gets promoted |
 {% endif %}| `LOG_LEVEL` | `INFO` | Log verbosity: `DEBUG` adds the per-file chatter |
@@ -259,18 +259,6 @@ make tf_apply       # provision the stack
 make cloudrun_job_run  # execute the containerized training job on Cloud Run
 ```
 
-### Training VM (alternative manual setup)
-
-```bash
-make vm_create      # creates the VM and its service account
-make vm_setup       # provisions the VM (uv, zsh, direnv)
-make vm_connect     # SSH
-```
-
-> ⚠️ **Cost management**: run `make vm_stop` as soon as you stop working (the CPU
-> is no longer billed, files are kept), `make vm_start` to resume, and
-> `make vm_delete` at the end of the project.
-
 ### Data and artefacts
 
 ```bash
@@ -317,6 +305,8 @@ make ecr_push           # push image to ECR
 ```bash
 make apprunner_deploy   # update App Runner service with :prod image
 make apprunner_url      # fetch the HTTPS URL for SERVICE_URL
+make apprunner_logs     # tail App Runner application logs
+make apprunner_delete   # delete the App Runner service
 ```
 {% elif with_azure %}## ☁️ Azure deployment
 
@@ -346,6 +336,8 @@ make acr_push               # push image to ACR
 ```bash
 make aca_deploy             # update Container App with :prod image
 make aca_url                # fetch the HTTPS URL for SERVICE_URL
+make aca_logs               # stream recent logs from the Container App
+make aca_delete             # delete the Container App
 ```
 {% endif %}
 ---

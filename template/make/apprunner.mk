@@ -34,6 +34,35 @@ apprunner_url: ## Retrieve the HTTPS URL of the deployed App Runner API
 		--output text); \
 	echo "https://$$URL"
 
+apprunner_logs: ## Tail application logs of the AWS App Runner service
+	$(call check_vars, APPRUNNER_SERVICE_NAME AWS_REGION)
+	@SERVICE_ID=$$(aws apprunner list-services --region $(AWS_REGION) \
+		--query "ServiceSummaryList[?ServiceName=='$(APPRUNNER_SERVICE_NAME)'].ServiceId | [0]" \
+		--output text); \
+	if [ -z "$$SERVICE_ID" ] || [ "$$SERVICE_ID" = "None" ]; then \
+		echo "❌ App Runner service '$(APPRUNNER_SERVICE_NAME)' not found." >&2; \
+		exit 1; \
+	fi; \
+	echo "📜 Fetching App Runner logs for $(APPRUNNER_SERVICE_NAME)..."; \
+	aws logs tail "/aws/apprunner/$(APPRUNNER_SERVICE_NAME)/$$SERVICE_ID/application" \
+		--since 1h \
+		--region $(AWS_REGION)
+
+apprunner_delete: ## Delete the AWS App Runner service and take the API offline
+	$(call check_vars, APPRUNNER_SERVICE_NAME AWS_REGION)
+	$(call confirm_action, Delete the AWS App Runner service, APPRUNNER_SERVICE_NAME AWS_REGION)
+	@SERVICE_ARN=$$(aws apprunner list-services --region $(AWS_REGION) \
+		--query "ServiceSummaryList[?ServiceName=='$(APPRUNNER_SERVICE_NAME)'].ServiceArn | [0]" \
+		--output text); \
+	if [ -z "$$SERVICE_ARN" ] || [ "$$SERVICE_ARN" = "None" ]; then \
+		echo "❌ App Runner service '$(APPRUNNER_SERVICE_NAME)' not found." >&2; \
+		exit 1; \
+	fi; \
+	echo "🗑️ Deleting App Runner service $(APPRUNNER_SERVICE_NAME)..."; \
+	aws apprunner delete-service \
+		--service-arn "$$SERVICE_ARN" \
+		--region $(AWS_REGION)
+
 ECS_CLUSTER ?= $(APPRUNNER_SERVICE_NAME)-cluster
 ECS_TASK_DEFINITION ?= $(APPRUNNER_SERVICE_NAME)-train
 

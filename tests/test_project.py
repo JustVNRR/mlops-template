@@ -57,10 +57,8 @@ FILES_PER_PROVIDER = {
     "gcp": [
         "make/gcp.mk",
         "make/bigquery.mk",
-        "make/vm.mk",
         "make/cloudrun.mk",
         "make/artifact_registry.mk",
-        "scripts/setup_vm.sh",
         "tests/infrastructure/test_gcp_setup.py",
     ],
     "aws": [
@@ -111,6 +109,8 @@ AWS_ONLY_TARGETS = [
     "ecr_build",
     "ecr_push",
     "apprunner_deploy",
+    "apprunner_logs",
+    "apprunner_delete",
     "ecs_train_run",
 ]
 
@@ -120,6 +120,8 @@ AZURE_ONLY_TARGETS = [
     "acr_build",
     "acr_push",
     "aca_deploy",
+    "aca_logs",
+    "aca_delete",
     "aca_job_run",
 ]
 
